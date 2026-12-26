@@ -25,7 +25,8 @@ REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
-KB_PER_EVENT = {"selected": 5.4, "all": 5.9}      # custom Nano, 2017 signal
+KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, plus KB_PER_FILE
+KB_PER_FILE = 2800
 BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
 WIDTH = 100
 
@@ -489,7 +490,7 @@ def main(year, doc=None):
     index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
     used = [every[index[name] - 1] for name in inputs]
     used_gb, used_events = sum(f["size"] for f in used) / 1e9, sum(f["events"] for f in used)
-    kb = KB_PER_EVENT[args.part_scores]
+    mb = (KB_PER_EVENT[args.part_scores] * total + KB_PER_FILE * len(tasks)) / 1e3
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
         eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %H:%M", time.localtime(time.time() + eta)))
@@ -523,7 +524,7 @@ def main(year, doc=None):
         ("Output folder", outdir + "/"),
         ("Output file", "%s%s" % (os.path.basename(tasks[0]["output"]),
                                   "" if len(tasks) == 1 else " and %d more" % (len(tasks) - 1))),
-        ("Output size", "about %s" % ("%.0f MB" % (total * kb / 1e3) if total * kb < 1e6 else "%.1f GB" % (total * kb / 1e6)))]
+        ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))]
         + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else [])]))
     if args.where == "local" and total > LOCAL_LIMIT and not args.force:
         sys.exit("\nSTOPPED: %d events would take about %s here on lxplus, which is shared.\n"
