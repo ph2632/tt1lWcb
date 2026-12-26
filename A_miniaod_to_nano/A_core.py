@@ -488,7 +488,7 @@ def status_lines(workdir, log, tasks):
         elif j["state"] == "DONE":
             text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
                 "%.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else "NO OUTPUT FILE")
-        lines.append("%-3d %-9s  %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
+        lines.append("%-2d %-9s %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
         if j["detail"]:
             lines.append("    " + j["detail"][:160])
         if j["state"] == "FAILED":
