@@ -504,9 +504,8 @@ def status_lines(workdir, log, tasks):
     head = " Run  | %s/   (cluster %s) " % (near(workdir), cluster)
     top = [head.center(WIDTH, "-"),
            " Jobs            | %d   Events | %d of %d done (%.0f%%)" % (len(tasks), done, total, 100.0 * done / total)]
-    bottom = ", ".join("%d %s" % (count[k], k.lower()) for k in (
-        "IDLE", "RUNNING", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED")
-        if count[k] or k not in ("FAILED", "REMOVED"))
+    bottom = ", ".join("%d %s job%s" % (count[k], k, "" if count[k] == 1 else "s") for k in (
+        "IDLE", "RUNNING", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k])
     if not answered:
         bottom += "   (condor_q does not answer, read from the job log)"
     lines = []
