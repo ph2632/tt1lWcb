@@ -575,6 +575,17 @@ def progress(cluster, tasks, jobs, readings):
     return now, len(running) > len(chosen)
 
 
+def run_start(workdir, log):
+    """When the A1 command of a batch run was started, or, if its jobs were submitted by hand
+    later, when they were submitted."""
+    with open(os.path.join(workdir, "tasks.json")) as f:
+        info = json.load(f)
+    if info["options"]["submit"]:   # runs made before "started" was stored: time in the folder name
+        return info.get("started") or time.mktime(time.strptime(workdir[-15:], "%Y%m%d_%H%M%S"))
+    with open(log) as f:
+        return log_time(re.match(r"\S+ \S+ (\S+ \S+)", f.readline()).group(1))
+
+
 def status_lines(workdir, log, tasks, readings, name=True):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
@@ -612,7 +623,11 @@ def status_lines(workdir, log, tasks, readings, name=True):
     if lines:
         top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
     ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
-    return top + [banner(bottom)], ended
+    if not ended:
+        return top + [banner(bottom)], ended
+    last = max(j["since"] for j in jobs)
+    bottom += ", at %s after %s" % (time.strftime("%H:%M:%S", time.localtime(last)), words(last - run_start(workdir, log)))
+    return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
 
 
 def show_status(workdir, log, tasks, every, name=True):
@@ -865,7 +880,7 @@ def main(year, doc=None):
     steps.begin("Write the cmsRun configuration")
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
-        json.dump({"dataset": dataset, "options": vars(args), "tasks": tasks}, f, indent=1)
+        json.dump({"dataset": dataset, "started": steps.start, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
     if args.where == "grid":
