@@ -501,13 +501,11 @@ def status_lines(workdir, log, tasks):
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
-    head = " Run  | %s/   (cluster %s) " % (near(workdir), cluster)
-    top = [head.center(WIDTH, "-"),
-           " Jobs            | %d   Events | %d of %d done (%.0f%%)" % (len(tasks), done, total, 100.0 * done / total)]
-    bottom = ", ".join("%d %s job%s" % (count[k], k, "" if count[k] == 1 else "s") for k in (
-        "IDLE", "RUNNING", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k])
-    if not answered:
-        bottom += "   (condor_q does not answer, read from the job log)"
+    top = [banner("Run  | %s/   (cluster %s)" % (near(workdir), cluster))]
+    bottom = "%s job%s   %d of %d events done (%.0f%%)" % (
+        ", ".join("%d %s" % (count[k], k) for k in (
+            "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
+        "" if len(tasks) == 1 else "s", done, total, 100.0 * done / total)
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
