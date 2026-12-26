@@ -34,6 +34,7 @@ KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, pl
 KB_PER_FILE = 2800
 BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
 WIDTH = 100
+TAILS = 10             # live logs read per refresh of -status
 PART = 15000          # events per job; output file _3 always holds the third block of 15000 events
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
@@ -535,28 +536,51 @@ def running_events(cluster, number):
         p = subprocess.run(["condor_tail", "-stderr", "-maxbytes", "30000", "%s.%d" % (cluster, number)],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return 0
+        return None
     found = re.findall(r"Begin processing the (\d+)\w\w record", p.stdout.decode(errors="replace"))
-    return int(found[-1]) - 1 if found else 0
+    return int(found[-1]) - 1 if found else None
 
 
-def status_lines(workdir, log, tasks):
+def progress(cluster, tasks, jobs, readings):
+    """Events processed by each running job: {job: events}, and whether some are estimates.
+    To stay light, one refresh reads the logs of at most TAILS jobs, in turn. The other jobs are
+    estimated from their last reading or from the mean speed. readings is kept between refreshes."""
+    clock = time.time()
+    running = [n for n, j in enumerate(jobs) if j["state"] == "RUNNING"]
+    chosen = sorted(running, key=lambda n: readings[n][0] if n in readings else 0)[:TAILS]
+    for n in chosen:
+        events = running_events(cluster, n)
+        if events is not None:
+            readings[n] = (clock, events, max(1, clock - jobs[n]["since"]))
+        elif n in readings:
+            readings[n] = (clock,) + readings[n][1:]
+    speeds = [readings[n][1] / readings[n][2] for n in running if n in readings]
+    mean = sum(speeds) / len(speeds) if speeds else 0
+    now = {}
+    for n in running:
+        if n in readings:
+            when, events, runtime = readings[n]
+            now[n] = events + (clock - when) * events / runtime
+        else:
+            now[n] = 0 if n in chosen else mean * (clock - jobs[n]["since"])
+        now[n] = min(now[n], 0.99 * tasks[n]["events"])
+    return now, len(running) > len(chosen)
+
+
+def status_lines(workdir, log, tasks, readings):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
     answered = ask_condor(cluster, jobs)
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
-    running = [n for n, j in enumerate(jobs) if j["state"] == "RUNNING"]
-    now = {}
-    if answered and len(running) <= 10:   # one call per job, so only for small runs
-        now = {n: min(running_events(cluster, n), tasks[n]["events"]) for n in running}
-        done += sum(now.values())
+    now, estimated = progress(cluster, tasks, jobs, readings) if answered else ({}, False)
+    done += sum(now.values())
     top = [banner("Run  | %s/   (cluster %s)" % (near(workdir), cluster))]
-    bottom = "%s job%s, %.1f%% events done" % (
+    bottom = "%s job%s, %s%.1f%% events done" % (
         ", ".join("%d/%d %s" % (count[k], len(tasks), k) for k in (
             "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
-        "" if len(tasks) == 1 else "s", 100.0 * done / total)
+        "" if len(tasks) == 1 else "s", "~" if estimated else "", 100.0 * done / total)
     if not answered:
         bottom += "   (from the job log, condor_q does not answer)"
     lines = []
@@ -585,7 +609,8 @@ def status_lines(workdir, log, tasks):
 
 def show_status(workdir, log, tasks, every):
     """Print the state of the jobs; on a terminal, refresh it in place until all jobs have ended."""
-    lines, ended = status_lines(workdir, log, tasks)
+    readings = {}
+    lines, ended = status_lines(workdir, log, tasks, readings)
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         return
@@ -605,7 +630,7 @@ def show_status(workdir, log, tasks, every):
             if ended:
                 break
             time.sleep(every)
-            lines, ended = status_lines(workdir, log, tasks)
+            lines, ended = status_lines(workdir, log, tasks, readings)
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
     finally:
@@ -613,10 +638,54 @@ def show_status(workdir, log, tasks, every):
             termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, keep)
 
 
+def close_runs(args):
+    """Remove the folders of the runs that have fully succeeded and keep one line for each in
+    A1_runs.txt. Runs that failed, still run or were not submitted keep their folder."""
+    book = os.path.join(os.path.dirname(args.workdir), "A1_runs.txt")
+    for folder in sorted(glob.glob(os.path.join(args.workdir, "*_*_*_*"))):
+        m = re.match(r"(\w+)_(local|batch)_(\d{8})_(\d{6})$", os.path.basename(folder))
+        if not m or os.path.islink(folder) or not os.path.exists(os.path.join(folder, "tasks.json")):
+            continue
+        with open(os.path.join(folder, "tasks.json")) as f:
+            info = json.load(f)
+        tasks = info["tasks"]
+        cluster, minutes, logs = "", "", []
+        if m.group(2) == "batch":
+            events = glob.glob(os.path.join(folder, "log", "*.log"))
+            if len(events) != 1:
+                continue
+            cluster = os.path.basename(events[0])[:-len(".log")]
+            jobs = job_states(events[0], len(tasks))
+            if any(j["state"] != "DONE" for j in jobs):
+                continue
+            times = [round((j["since"] - (j["start"] or j["since"])) / 60.0) for j in jobs]
+            minutes = "%d-%d min/job" % (min(times), max(times))
+            logs = glob.glob(os.path.join(folder, "log", "*.out"))
+        else:
+            logs = [os.path.join(folder, "task_%d.log" % i) for i in range(len(tasks))]
+        text = ""
+        for x in logs:
+            if os.path.exists(x):
+                with open(x, errors="replace") as f:
+                    text += f.read()
+        if text.count("\nwritten: ") < len(tasks) or not all(os.path.exists(t["output"]) for t in tasks):
+            continue
+        peak = [int(x) for x in re.findall(r"peak memory: (\d+) MB", text)]
+        size = sum(os.path.getsize(t["output"]) for t in tasks) / 1e6
+        head = "" if os.path.exists(book) else "# Finished A1 runs: time, mode, cluster, sample, events, files, output size, time, memory, folder\n"
+        with open(book, "a") as f:
+            f.write(head + "  ".join(x for x in (
+                "%s-%s-%s %s:%s" % (m.group(3)[:4], m.group(3)[4:6], m.group(3)[6:], m.group(4)[:2], m.group(4)[2:4]),
+                m.group(2), cluster, info["dataset"], "%d events" % sum(t["events"] for t in tasks),
+                "%d files" % len(tasks), "%.0f MB" % size, minutes, "peak %d MB" % max(peak) if peak else "",
+                os.path.dirname(tasks[0]["output"])) if x) + "\n")
+        shutil.rmtree(folder)
+
+
 def last_batch_run(args, year):
     logs = glob.glob(os.path.join(args.workdir, "%s_batch_*" % year, "log", "*.log"))
     if not logs:
-        sys.exit("No batch run of %s was submitted from %s" % (year, args.workdir))
+        sys.exit("No open batch run of %s in %s; finished runs are in A1_runs.txt" % (year, near(args.workdir)))
     log = max(logs, key=lambda x: int(os.path.basename(x)[:-len(".log")]))
     workdir = os.path.dirname(os.path.dirname(log))
     with open(os.path.join(workdir, "tasks.json")) as f:
@@ -701,6 +770,7 @@ def main(year, doc=None):
     args = parse(year, doc)
     if args.status:
         return show_status(*last_batch_run(args, year), every=args.watch)
+    close_runs(args)
     steps = Steps()
 
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
@@ -788,7 +858,7 @@ def main(year, doc=None):
     if args.where == "grid":
         steps.begin("Write the CRAB configuration")
         write_crab(dataset, is_data, cfg, args, workdir, year, steps)
-        return rule("end", words(time.time() - steps.start))
+        return
     if not args.tag:
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     output_rows = [("Output folder", outdir + "/")]
@@ -801,7 +871,6 @@ def main(year, doc=None):
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
         rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
         table(rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:])
-        rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
         if cluster and args.watch and sys.stdout.isatty():
             show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch)
         return
