@@ -26,6 +26,7 @@ CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
+SPEED_BATCH = 5.0     # events/s on the first batch node, 26 Dec 2026
 MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, plus KB_PER_FILE
@@ -77,7 +78,12 @@ eval "$(scramv1 runtime -sh)"
 cd "$WORK"
 echo "host $(hostname)  release $CMSSW_BASE  input $INPUT  first $SKIP  events $NEV"
 START=$(date +%s)
-A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" cmsRun -j fjr.xml "$CFG"
+A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" python -c '
+import resource, subprocess, sys
+code = subprocess.call(sys.argv[1:])
+print("peak memory: %.0f MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0))
+sys.exit(code if code >= 0 else 128 - code)
+' cmsRun -j fjr.xml "$CFG"
 echo "cmsRun wall time: $(( $(date +%s) - START )) s"
 python - <<'PY'
 import ROOT
@@ -661,8 +667,8 @@ def main(year, doc=None):
         eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     else:
         longest = max(t["events"] for t in tasks) if args.where == "batch" else args.events_per_job or 20000
-        eta = "about %d min per job once it starts, %.1f CPU hours in total" % (
-            longest / SPEED / 60 + 1, total / SPEED / 3600)
+        eta = "about %.0f to %.0f min per job once it starts, up to %.1f CPU hours in total" % (
+            longest / SPEED / 60 + 1, longest / SPEED_BATCH / 60 + 1, total / SPEED_BATCH / 3600)
     whole = sum(f["events"] for f in every)
     percent = 100.0 * total / whole
     share = "%d events = %s%% of the sample (%s events)" % (
