@@ -527,11 +527,9 @@ def main(year, doc=None):
         eta = "about %d min per job once it starts, %.1f CPU hours in total" % (
             longest / SPEED / 60 + 1, total / SPEED / 3600)
     whole = sum(f["events"] for f in every)
-    share = "%s of %s events: %.3g%% of the sample" % (events_text(total), events_text(whole), 100.0 * total / whole)
-    if total == whole:
-        share = "all %s events of the sample" % events_text(whole)
-    elif len(inputs) == 1:
-        share += ", %.3g%% of file %d/%d" % (100.0 * total / used_events, index[inputs[0]], len(every))
+    percent = 100.0 * total / whole
+    share = "%d events = %s%% of the sample (%s events)" % (
+        total, "%.0f" % percent if percent >= 10 else "%.2g" % percent, events_text(whole))
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
     print("-" * WIDTH)
     print(" A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
