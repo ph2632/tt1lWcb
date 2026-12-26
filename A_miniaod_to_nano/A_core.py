@@ -422,7 +422,9 @@ queue minifile, firstevent, nevents, nanofile from tasks.txt
             ("Software", "%s (%.0f MB)" % (sandbox, os.path.getsize(sandbox) / 1e6)),
             ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
     if cluster:
-        rows += [("Follow", "python3 %s -status" % near(os.path.abspath(sys.argv[0]))), ("Cancel", "condor_rm %s" % cluster)]
+        rows += [("Follow", "python3 %s -status   (Ctrl-C closes the view, the jobs continue)" % near(
+                    os.path.abspath(sys.argv[0]))),
+                 ("Cancel", "condor_rm %s" % cluster)]
     else:
         rows += [("Submit", "(cd %s && condor_submit A1.sub)" % near(workdir))]
     return rows, cluster
@@ -439,9 +441,9 @@ def log_time(text):
 
 def job_states(log, njobs):
     """State of each job from the HTCondor event log. Reading this file does not load the batch system."""
-    names = {"000": "WAITING", "001": "RUNNING", "004": "WAITING", "005": "ENDED", "007": "WAITING",
-             "009": "REMOVED", "012": "HELD", "013": "WAITING"}
-    jobs = [dict(state="WAITING", since=None, start=None, detail="") for _ in range(njobs)]
+    names = {"000": "IDLE", "001": "RUNNING", "004": "IDLE", "005": "ENDED", "007": "IDLE", "009": "REMOVED",
+             "010": "SUSPENDED", "011": "RUNNING", "012": "HELD", "013": "IDLE"}
+    jobs = [dict(state="IDLE", since=None, start=None, detail="") for _ in range(njobs)]
     if not os.path.exists(log):
         return jobs
     job = None
@@ -452,7 +454,7 @@ def job_states(log, njobs):
                 job = jobs[int(m.group(2))] if m.group(1) in names else None
                 if job is not None:
                     job.update(state=names[m.group(1)], since=log_time(m.group(3)), detail="")
-                    if job["state"] == "RUNNING":
+                    if m.group(1) == "001":
                         job["start"] = job["since"]
             elif job is not None and job["state"] == "HELD" and line.strip() and not job["detail"]:
                 job["detail"] = line.strip()
@@ -472,10 +474,10 @@ def status_lines(workdir, log, tasks):
     total = sum(t["events"] for t in tasks)
     head = " Run  | %s/   (cluster %s) " % (near(workdir), cluster)
     top = [head.center(WIDTH, "-"),
-           " Jobs            | %d: %s   Events | %d of %d done (%.0f%%)" % (
-               len(tasks), ", ".join("%d %s" % (count[k], k) for k in (
-                   "WAITING", "RUNNING", "DONE", "FAILED", "HELD", "REMOVED") if count[k]),
-               done, total, 100.0 * done / total)]
+           " Jobs            | %d   Events | %d of %d done (%.0f%%)" % (len(tasks), done, total, 100.0 * done / total)]
+    bottom = ", ".join("%d %s" % (count[k], k.lower()) for k in (
+        "IDLE", "RUNNING", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED")
+        if count[k] or k not in ("FAILED", "REMOVED"))
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
@@ -486,7 +488,7 @@ def status_lines(workdir, log, tasks):
         elif j["state"] == "DONE":
             text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
                 "%.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else "NO OUTPUT FILE")
-        lines.append("%-3d %-7s  %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
+        lines.append("%-3d %-9s  %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
         if j["detail"]:
             lines.append("    " + j["detail"][:160])
         if j["state"] == "FAILED":
@@ -494,22 +496,20 @@ def status_lines(workdir, log, tasks):
     if lines:
         top += table_lines([[("Each job" if len(tasks) <= 10 else "Problems", lines)]])[:-1]
     ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
-    return top, ended
+    return top + [(" %s " % bottom).center(WIDTH, "-")], ended
 
 
 def show_status(workdir, log, tasks, every):
     """Print the state of the jobs; on a terminal, refresh it in place until all jobs have ended."""
     lines, ended = status_lines(workdir, log, tasks)
     if not sys.stdout.isatty() or not every or ended:
-        print("\n".join(lines + ["-" * WIDTH]))
+        print("\n".join(lines))
         return
     height = 0
     try:
         while True:
             size = shutil.get_terminal_size((WIDTH, 24))
-            note = "" if ended else " %s, every %g s. Ctrl-C closes this view, the jobs continue " % (
-                time.strftime("%H:%M:%S"), every)
-            view = [x[:size.columns - 1] for x in lines[:max(4, size.lines - 2)] + [note.center(WIDTH, "-")]]
+            view = [x[:size.columns - 1] for x in lines[:max(4, size.lines - 2)] + lines[max(4, size.lines - 2):][-1:]]
             print(("\033[%dA" % height if height else "") + "\n".join(x + "\033[K" for x in view) + "\033[J", flush=True)
             height = len(view)
             if ended:
@@ -575,8 +575,8 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
-    ap.add_argument("-watch", type=float, default=3, metavar="S",
-                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 3)")
+    ap.add_argument("-watch", type=float, default=5, metavar="S",
+                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 5)")
     ap.add_argument("-sample", default="TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8",
                     help="primary dataset name or full DAS name (default: the signal)")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
