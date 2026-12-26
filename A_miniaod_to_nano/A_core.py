@@ -8,6 +8,7 @@ configuration that uses the same cmsRun configuration.
 import argparse
 import collections
 import getpass
+import glob
 import json
 import os
 import queue
@@ -403,10 +404,69 @@ queue input, first, nev, out from tasks.txt
             ("Software", "%s (%.0f MB)" % (sandbox, os.path.getsize(sandbox) / 1e6)),
             ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
     if cluster:
-        rows += [("Follow", "condor_q %s" % cluster), ("Cancel", "condor_rm %s" % cluster)]
+        rows += [("Follow", "python3 %s -status" % near(os.path.abspath(sys.argv[0]))), ("Cancel", "condor_rm %s" % cluster)]
     else:
         rows += [("Submit", "(cd %s && condor_submit A1.sub)" % near(workdir))]
     return rows
+
+
+def job_states(log):
+    """State of each job from the HTCondor event log: {job number: (state, time, detail)}."""
+    names = {"000": "WAITING", "001": "RUNNING", "004": "WAITING", "005": "ENDED", "007": "WAITING",
+             "009": "REMOVED", "012": "HELD", "013": "WAITING"}
+    states, job = {}, None
+    with open(log, errors="replace") as f:
+        for line in f:
+            m = re.match(r"(\d{3}) \(\d+\.(\d+)\.\d+\) (\S+ \d\d:\d\d:\d\d)", line)
+            if m:
+                job = int(m.group(2)) if m.group(1) in names else None
+                if job is not None:
+                    states[job] = (names[m.group(1)], m.group(3), "")
+            elif job is not None and states[job][0] == "HELD" and line.strip() and not states[job][2]:
+                states[job] = states[job][:2] + (line.strip(),)
+            elif job is not None and states[job][0] == "ENDED":
+                m = re.search(r"termination \((?:return value|signal) (\d+)\)", line)
+                if m:
+                    ok = "Normal" in line and m.group(1) == "0"
+                    states[job] = ("DONE" if ok else "FAILED", states[job][1], "" if ok else line.strip())
+    return states
+
+
+def show_status(args, year):
+    logs = glob.glob(os.path.join(args.workdir, "%s_batch_*" % year, "log", "*.log"))
+    if not logs:
+        sys.exit("No batch run of %s was submitted from %s" % (year, args.workdir))
+    log = max(logs, key=os.path.getmtime)
+    workdir = os.path.dirname(os.path.dirname(log))
+    with open(os.path.join(workdir, "tasks.json")) as f:
+        tasks = json.load(f)["tasks"]
+    states = job_states(log)
+    cluster = os.path.basename(log)[:-len(".log")]
+    count = collections.Counter(states[j][0] for j in states)
+    done = sum(tasks[j]["events"] for j in states if states[j][0] == "DONE")
+    total = sum(t["events"] for t in tasks)
+    rows = [("Run", "%s/   (cluster %s)" % (near(workdir), cluster)),
+            ("Jobs", "%d: %s" % (len(tasks), ", ".join("%d %s" % (count[k], k) for k in (
+                "WAITING", "RUNNING", "DONE", "FAILED", "HELD", "REMOVED") if count[k]))),
+            ("Events", "%d of %d done (%.0f%%)" % (done, total, 100.0 * done / total))]
+    lines = []
+    for j in sorted(states):
+        state, when, detail = states[j]
+        if len(tasks) > 10 and state not in ("FAILED", "HELD"):
+            continue
+        out = tasks[j]["output"]
+        size = "%.1f MB" % (os.path.getsize(out) / 1e6) if state == "DONE" and os.path.exists(out) else ""
+        if state == "DONE" and not size:
+            size = "OUTPUT FILE MISSING"
+        lines.append("%-4d %-8s since %s  %s  %s" % (j, state, when, os.path.basename(out), size))
+        if detail:
+            lines.append("     " + detail)
+        if state == "FAILED":
+            lines.append("     see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, j))))
+    if lines:
+        rows.append(("Each job" if len(tasks) <= 10 else "Problems", lines))
+    print("-" * WIDTH)
+    table([rows])
 
 
 def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
@@ -453,11 +513,12 @@ def parse(year, doc):
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
+    ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
     ap.add_argument("-sample", default="TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8",
                     help="primary dataset name or full DAS name (default: the signal)")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
-    ap.add_argument("-part_scores", choices=["selected", "all"], default="selected",
-                    help="store the usual 37 GloParT v2 scores (default) or all 316")
+    ap.add_argument("-part_scores", choices=["selected", "all"], default="all",
+                    help="store all 316 GloParT v2 scores (default) or the 37 that Youpeng stores")
     ap.add_argument("-events_per_job", type=int, default=15000,
                     help="batch and grid: events per job, 0 = one job per file (default 15000)")
     ap.add_argument("-tag", default="", help="extra output folder, to keep a second version (default: none)")
@@ -482,6 +543,8 @@ def parse(year, doc):
 
 def main(year, doc=None):
     args = parse(year, doc)
+    if args.status:
+        return show_status(args, year)
     steps = Steps(4 if args.where == "local" else 3)
     rule("start")
 
@@ -521,7 +584,7 @@ def main(year, doc=None):
     mb = (KB_PER_EVENT[args.part_scores] * total + KB_PER_FILE * len(tasks)) / 1e3
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
-        eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %H:%M", time.localtime(time.time() + eta)))
+        eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     else:
         longest = max(t["events"] for t in tasks) if args.where == "batch" else args.events_per_job or 20000
         eta = "about %d min per job once it starts, %.1f CPU hours in total" % (
