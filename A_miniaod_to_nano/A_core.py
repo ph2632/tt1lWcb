@@ -9,6 +9,7 @@ import argparse
 import collections
 import getpass
 import glob
+import hashlib
 import json
 import os
 import queue
@@ -138,7 +139,6 @@ def link_output(outdir, name):
     if not os.path.lexists(link):
         os.makedirs(outdir, exist_ok=True)
         os.symlink(outdir, link)
-    return near(link) + "/" if os.path.realpath(link) == os.path.realpath(outdir) else None
 
 
 def near(path):
@@ -169,7 +169,7 @@ def rule(name, text=""):
 
 
 class Steps:
-    """Steps with a timer, one row each: 'Check the release and the grid proxy: OK (0:00:04)'."""
+    """Steps with a timer, one row each: 'Write the cmsRun configuration: A1_jobs/... (0:00:04)'."""
 
     def __init__(self):
         self.start = self.t0 = time.time()
@@ -376,13 +376,32 @@ def on_eos(path):
     return "root://eosuser.cern.ch/" + path if path.startswith("/eos/user/") else path
 
 
+def pack_release(args, workdir):
+    """The built release as one file, which every batch job unpacks. The name contains a checksum
+    of the names, sizes and times of its files, so a package is made only when the release changes."""
+    digest = hashlib.sha256()
+    for folder, dirs, names in os.walk(args.cmssw):
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "tmp"))
+        for name in sorted(names):
+            if not name.endswith((".root", ".log", ".pyc")):
+                path = os.path.join(folder, name)
+                info = os.lstat(path)
+                digest.update(("%s %d %d\n" % (os.path.relpath(path, args.cmssw), info.st_size, info.st_mtime)).encode())
+    sandbox = os.path.join(args.outbase, "sandbox", "%s_%s.tgz" % (RELEASE, digest.hexdigest()[:10]))
+    if os.path.exists(sandbox):
+        return sandbox, False
+    os.makedirs(os.path.dirname(sandbox), exist_ok=True)
+    part = sandbox + ".part"
+    run_quiet(["tar", "czf", part, "--exclude=.git", "--exclude=tmp", "--exclude=*.root", "--exclude=*.log",
+               "-C", os.path.dirname(args.cmssw), os.path.basename(args.cmssw)], os.path.join(workdir, "sandbox.log"))
+    os.rename(part, sandbox)
+    return sandbox, True
+
+
 def submit_batch(tasks, cfg, worker, args, workdir, steps):
     if not workdir.startswith("/afs/"):
         sys.exit("\nHTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
-    sandbox = os.path.join(args.outbase, "sandbox", "%s_%s.tgz" % (RELEASE, time.strftime("%Y%m%d_%H%M%S")))
-    os.makedirs(os.path.dirname(sandbox), exist_ok=True)
-    run_quiet(["tar", "czf", sandbox, "--exclude=.git", "--exclude=tmp", "--exclude=*.root", "--exclude=*.log",
-         "-C", os.path.dirname(args.cmssw), os.path.basename(args.cmssw)], os.path.join(workdir, "sandbox.log"))
+    sandbox, new = pack_release(args, workdir)
     os.makedirs(os.path.join(workdir, "log"), exist_ok=True)
     with open(os.path.join(workdir, "tasks.txt"), "w") as f:
         for t in tasks:
@@ -413,7 +432,7 @@ log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
             args.threads, MEMORY * args.threads, args.hours * 3600))
-    steps.done("done, packed release %.0f MB" % (os.path.getsize(sandbox) / 1e6))
+    steps.done("done, software package %s" % ("made" if new else "reused"))
     cluster = None
     if args.submit:
         p = subprocess.run(["condor_submit", "A1.sub"], cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -667,12 +686,11 @@ def main(year, doc=None):
         return show_status(*last_batch_run(args, year), every=args.watch)
     steps = Steps()
 
-    steps.begin("Check the release and the grid proxy")
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
         sys.exit("\nNanoTuples is not built in %s" % args.cmssw)
     hours = check_proxy(args.proxy)
     os.environ["X509_USER_PROXY"] = args.proxy
-    steps.done("OK, proxy valid for %.0f h" % hours)
+    print(banner("Grid proxy OK, valid for %.0f h" % hours), flush=True)
 
     dataset = pick_dataset(args.sample, year)
     is_data = dataset.endswith("/MINIAOD")
@@ -754,15 +772,16 @@ def main(year, doc=None):
         steps.begin("Write the CRAB configuration")
         write_crab(dataset, is_data, cfg, args, workdir, year, steps)
         return rule("end", words(time.time() - steps.start))
-    link = None if args.tag else link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
-    output_rows = [("Output folder", [outdir + "/"] + (["same as %s" % link] if link else []))]
+    if not args.tag:
+        link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
+    output_rows = [("Output folder", outdir + "/")]
     worker = os.path.join(workdir, "worker.sh")
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
                 .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw))
     os.chmod(worker, 0o755)
     if args.where == "batch":
-        steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
+        steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
         rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
         table(rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:])
         rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
