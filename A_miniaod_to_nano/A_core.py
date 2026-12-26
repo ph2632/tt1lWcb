@@ -23,7 +23,7 @@ ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
-SPEED = 8.0           # events/s on one core, measured on lxplus on 26 Dec 2026
+SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 KB_PER_EVENT = {"selected": 5.4, "all": 5.9}      # custom Nano, 2017 signal
 BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
@@ -137,7 +137,7 @@ def rule(name, text=""):
 
 
 class Steps:
-    """Numbered steps with a timer: '[2/5] Find the input files ... done (0:00:04)'."""
+    """Numbered steps with a timer, one row each: '[1/4] Check the release and the grid proxy: OK (0:00:04)'."""
 
     def __init__(self, total):
         self.total, self.n, self.start, self.t0 = total, 0, time.time(), None
@@ -145,10 +145,10 @@ class Steps:
     def begin(self, text):
         self.n += 1
         self.t0 = time.time()
-        print("\n[%d/%d] %s" % (self.n, self.total, text), flush=True)
+        print("[%d/%d] %s: " % (self.n, self.total, text), end="", flush=True)
 
     def done(self, text="done"):
-        print("      %s (%s)" % (text, hms(time.time() - self.t0)), flush=True)
+        print("%s (%s)" % (text, hms(time.time() - self.t0)), flush=True)
 
 
 def run_quiet(cmd, log, **kw):
@@ -165,8 +165,8 @@ def fail_with_log(code, log):
     sys.exit("\nFAILED with exit code %d. End of %s:\n  %s" % (code, log, "\n  ".join(tail)))
 
 
-def run_with_bar(cmd, total, log, env):
-    """Run one task, keep its full output in the log and draw a progress bar from it."""
+def run_with_bar(cmd, total, log, env, label):
+    """Run one task, keep its full output in the log and draw a progress bar from it, in one row."""
     tty = sys.stdout.isatty()
     columns = shutil.get_terminal_size((WIDTH, 24)).columns
     lines = queue.Queue()
@@ -206,13 +206,13 @@ def run_with_bar(cmd, total, log, env):
                 left = hms((total - done) / rate) if rate else "-:--:--"
                 text = "%3.0f%%  %d/%d  %.1f ev/s  elapsed %s  left %s" % (
                     100 * frac, done, total, rate, hms(now - start), left)
-                n = max(10, min(30, columns - len(text) - 10))
+                n = max(10, min(30, columns - len(text) - len(label) - 5))
                 text = "[%s] %s" % (("#" * int(n * frac)).ljust(n, "."), text)
             if tty:
-                print("\r      " + text[:columns - 7].ljust(columns - 7), end="", flush=True)
+                print("\r" + (label + " " + text)[:columns - 1].ljust(columns - 1), end="", flush=True)
             elif first is not None and int(10 * frac) > shown:
                 shown = int(10 * frac)
-                print("      " + text, flush=True)
+                print(("\n" if shown == 0 else "") + label + " " + text, flush=True)
     code = p.wait()
     if tty:
         print()
@@ -227,7 +227,7 @@ def das(query):
     p = subprocess.run([exe, "-query", query, "-json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        universal_newlines=True, timeout=600)
     if p.returncode != 0:
-        sys.exit("DAS failed for '%s': %s" % (query, p.stderr.strip()[:300]))
+        sys.exit("\nDAS failed for '%s': %s" % (query, p.stderr.strip()[:300]))
     return json.loads(p.stdout or "[]")
 
 
@@ -238,7 +238,7 @@ def pick_dataset(text, year):
     found = sorted({d["name"] for r in das("dataset=/%s/%s-106X*/MINIAODSIM" % (text, YEARS[year]["campaign"]))
                     for d in r.get("dataset", []) if d.get("name")})
     if len(found) != 1:
-        sys.exit("%d datasets match '%s'; give the full name:\n  %s" % (len(found), text, "\n  ".join(found)))
+        sys.exit("\n%d datasets match '%s'; give the full name:\n  %s" % (len(found), text, "\n  ".join(found)))
     return found[0]
 
 
@@ -249,7 +249,7 @@ def list_files(dataset):
             if f.get("nevents") and f.get("is_file_valid", 1):
                 files[f["name"]] = {"name": f["name"], "events": f["nevents"], "size": f.get("size", 0)}
     if not files:
-        sys.exit("DAS returned no files for %s" % dataset)
+        sys.exit("\nDAS returned no files for %s" % dataset)
     return [files[k] for k in sorted(files)]
 
 
@@ -303,7 +303,7 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
         text = f.read()
     head = "import FWCore.ParameterSet.Config as cms\n"
     if text.count(head) != 1:
-        sys.exit("unexpected cmsDriver output, cannot patch %s" % cfg)
+        sys.exit("\nunexpected cmsDriver output, cannot patch %s" % cfg)
     if args.part_scores == "all":
         text = text.replace(head, head + ALL_SCORES)
     with open(cfg, "w") as f:
@@ -337,14 +337,13 @@ def on_eos(path):
     return "root://eosuser.cern.ch/" + path if path.startswith("/eos/user/") else path
 
 
-def submit_batch(tasks, cfg, worker, args, workdir):
+def submit_batch(tasks, cfg, worker, args, workdir, steps):
     if not workdir.startswith("/afs/"):
-        sys.exit("HTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
+        sys.exit("\nHTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
     sandbox = os.path.join(args.outbase, "sandbox", "%s_%s.tgz" % (RELEASE, time.strftime("%Y%m%d_%H%M%S")))
     os.makedirs(os.path.dirname(sandbox), exist_ok=True)
     run_quiet(["tar", "czf", sandbox, "--exclude=.git", "--exclude=tmp", "--exclude=*.root", "--exclude=*.log",
          "-C", os.path.dirname(args.cmssw), os.path.basename(args.cmssw)], os.path.join(workdir, "sandbox.log"))
-    print("      packed release: %s (%.0f MB)" % (sandbox, os.path.getsize(sandbox) / 1e6))
     os.makedirs(os.path.join(workdir, "log"), exist_ok=True)
     with open(os.path.join(workdir, "tasks.txt"), "w") as f:
         for t in tasks:
@@ -373,14 +372,15 @@ log = log/$(ClusterId).log
 queue input, first, nev, out from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
             args.threads, max(4000, 2000 * args.threads), args.hours * 3600))
+    steps.done("done, packed release %.0f MB" % (os.path.getsize(sandbox) / 1e6))
     if args.submit:
         subprocess.run(["condor_submit", "A1.sub"], cwd=workdir, check=True)
-        print("      follow the jobs with: condor_q")
+        print("Follow the jobs with: condor_q")
     else:
-        print("      NOTHING SUBMITTED. Job file: %s\n      Add -submit to submit." % jdl)
+        print("NOTHING SUBMITTED. Job file: %s\nAdd -submit to submit." % jdl)
 
 
-def write_crab(dataset, is_data, cfg, args, workdir, year):
+def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
     path = os.path.join(workdir, "crab_%s.py" % year)
     name = dataset.split("/")[1][:60] + "_" + os.path.basename(workdir)
     with open(path, "w") as f:
@@ -399,9 +399,10 @@ config.Data.publication = False
 config.Data.outLFNDirBase = '/store/user/%s/tt1lWcb_Nano/%s'
 config.Site.storageSite = '%s'
 """ % (name[:100], cfg, dataset, args.events_per_job or 20000, getpass.getuser(), os.path.join(args.tag, year), args.crab_site))
-    print("      NOTHING SUBMITTED. CRAB configuration: %s" % path)
+    steps.done()
+    print("NOTHING SUBMITTED. CRAB configuration: %s" % path)
     if is_data:
-        print("      Add config.Data.lumiMask (golden JSON) before submitting data.")
+        print("Add config.Data.lumiMask (golden JSON) before submitting data.")
 
 
 def check_proxy(path):
@@ -409,7 +410,7 @@ def check_proxy(path):
                        stderr=subprocess.STDOUT, universal_newlines=True)
     last = p.stdout.strip().split("\n")[-1]
     if p.returncode != 0 or not last.isdigit() or int(last) < 3600:
-        sys.exit("No valid grid proxy at %s. Run:\n  voms-proxy-init -voms cms -rfc -valid 192:00 --out %s" % (path, path))
+        sys.exit("\nNo valid grid proxy at %s. Run:\n  voms-proxy-init -voms cms -rfc -valid 192:00 --out %s" % (path, path))
     return int(last) / 3600.0
 
 
@@ -452,23 +453,22 @@ def parse(year, doc):
 
 def main(year, doc=None):
     args = parse(year, doc)
-    steps = Steps(5 if args.where == "local" else 4)
-    rule("start", "A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
+    steps = Steps(4 if args.where == "local" else 3)
+    rule("start")
 
     steps.begin("Check the release and the grid proxy")
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
-        sys.exit("NanoTuples is not built in %s" % args.cmssw)
+        sys.exit("\nNanoTuples is not built in %s" % args.cmssw)
     hours = check_proxy(args.proxy)
     os.environ["X509_USER_PROXY"] = args.proxy
-    steps.done("%s, proxy valid for %.0f h" % (RELEASE, hours))
+    steps.done("OK, proxy valid for %.0f h" % hours)
 
-    steps.begin("Find the input files in DAS")
     dataset = pick_dataset(args.sample, year)
     is_data = dataset.endswith("/MINIAOD")
     every = list_files(dataset)
     files = [f for f in every if not args.file or args.file in f["name"]]
     if not files:
-        sys.exit("no file matches '%s'" % args.file)
+        sys.exit("\nno file matches '%s'" % args.file)
     primary, processed, tier = dataset.split("/")[1:]
     campaign, conditions = processed.split("-", 1)
     sample = short_name(primary)
@@ -478,7 +478,6 @@ def main(year, doc=None):
     tasks = make_tasks(files, args, outdir, sample, file_ids(every))
     total = sum(t["events"] for t in tasks)
     sites = list_sites(dataset)
-    steps.done()
 
     gb = sum(f["size"] for f in every) / 1e9
     inputs = sorted({t["input"] for t in tasks})
@@ -499,10 +498,12 @@ def main(year, doc=None):
         eta = "%.0f CPU hours in total, about %s per job, plus the waiting time in the queue" % (
             total / SPEED / 3600, words(longest / SPEED))
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
-    print()
+    print("-" * WIDTH)
+    print(" A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
     print("-" * WIDTH)
     table([
-        [("Data tier", "%s -> custom NanoAODv9" % tier),
+        [("Release", RELEASE),
+         ("Data tier", "%s -> custom NanoAODv9" % tier),
          ("Sample", "%s   (choose with -sample)" % primary),
          ("Campaign", campaign),
          ("Conditions", conditions),
@@ -532,16 +533,15 @@ def main(year, doc=None):
     workdir = os.path.join(args.workdir, "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S")))
     os.makedirs(workdir)
 
-    steps.begin("Write the cmsRun configuration (cmsDriver.py)")
+    steps.begin("Write the cmsRun configuration")
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
         json.dump({"dataset": dataset, "options": vars(args), "tasks": tasks}, f, indent=1)
-    steps.done("done, configuration and logs in %s" % near(workdir))
+    steps.done("%s" % near(workdir))
 
     if args.where == "grid":
         steps.begin("Write the CRAB configuration")
-        write_crab(dataset, is_data, cfg, args, workdir, year)
-        steps.done()
+        write_crab(dataset, is_data, cfg, args, workdir, year, steps)
         return rule("end", words(time.time() - steps.start))
     worker = os.path.join(workdir, "worker.sh")
     with open(worker, "w") as f:
@@ -550,19 +550,16 @@ def main(year, doc=None):
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
-        submit_batch(tasks, cfg, worker, args, workdir)
-        steps.done()
+        submit_batch(tasks, cfg, worker, args, workdir, steps)
         return rule("end", words(time.time() - steps.start))
 
     steps.begin("Process %d events" % total)
     env = dict(os.environ, A1_REPORT=str(max(1, min(100, total // 100))))
     results = []
     for i, t in enumerate(tasks):
-        if len(tasks) > 1:
-            print("      file %d of %d: %s" % (i + 1, len(tasks), os.path.basename(t["input"])))
+        label = "[%d/%d]" % (steps.n, steps.total) + (" file %d/%d" % (i + 1, len(tasks)) if len(tasks) > 1 else "")
         results.append(run_with_bar([worker, cfg, t["input"], str(t["first"]), str(t["maxevents"]), t["output"],
-                                     str(args.threads)], t["events"], os.path.join(workdir, "task_%d.log" % i), env))
-    steps.done()
+                                     str(args.threads)], t["events"], os.path.join(workdir, "task_%d.log" % i), env, label))
 
     steps.begin("Check the output")
     good = [res.get("events") == t["events"] and os.path.isfile(t["output"]) for t, res in zip(tasks, results)]
@@ -570,7 +567,6 @@ def main(year, doc=None):
     made = sum(os.path.getsize(t["output"]) for t, ok in zip(tasks, good) if ok)
     done = sum(res.get("events", 0) for res in results)
     here = os.path.dirname(os.path.abspath(__file__))
-    print()
     print("-" * WIDTH)
     rows = [("Status", "OK, all %d events are in the output" % total if all(good) else
              "INCOMPLETE: %d of %d files are good" % (sum(good), len(good))),
