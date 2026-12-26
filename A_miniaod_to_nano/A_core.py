@@ -506,6 +506,8 @@ def status_lines(workdir, log, tasks):
         ", ".join("%d %s" % (count[k], k) for k in (
             "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
         "" if len(tasks) == 1 else "s", done, total, 100.0 * done / total)
+    if not answered:
+        bottom += "   (from the job log, condor_q does not answer)"
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
