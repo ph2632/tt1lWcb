@@ -5,8 +5,8 @@ For each year it asks DAS which datasets exist, and stores events, files, size
 and the sites that hold a full copy on disk. It only reads: no jobs, no downloads.
 
 Needs a valid grid proxy (X509_USER_PROXY) and /cvmfs. Examples:
-    python3 A0_SampleList_Run2.py --years 2017 --only Vcb
-    python3 A0_SampleList_Run2.py --years 2016pre 2016post 2017 2018
+    python3 A0_List_MiniAOD_Run2.py -years 2017 -only Vcb
+    python3 A0_List_MiniAOD_Run2.py -years 2016pre 2016post 2017 2018
 Output: samples_<year>.json (input of A1) and a table on the screen.
 """
 import argparse
@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 CAMPAIGN = {
     "2016pre":  "RunIISummer20UL16MiniAODAPVv2",
@@ -126,9 +127,9 @@ def measure(dataset):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--years", nargs="+", choices=list(CAMPAIGN), default=["2017"])
-    ap.add_argument("--only", help="keep only samples whose name contains this text, e.g. Vcb")
-    ap.add_argument("--outdir", default=".")
+    ap.add_argument("-years", nargs="+", choices=list(CAMPAIGN), default=["2017"])
+    ap.add_argument("-only", help="keep only samples whose name contains this text, e.g. Vcb")
+    ap.add_argument("-outdir", default=".")
     args = ap.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
 
@@ -136,9 +137,10 @@ def main():
     for year in args.years:
         rows = []
         wanted = [("MC", p) for p in MC] + [("Data", d) for d in DATA[year]]
-        for kind, name in wanted:
-            if args.only and args.only not in name:
-                continue
+        wanted = [(k, n) for k, n in wanted if not args.only or args.only in n]
+        start = time.time()
+        print("\n%s: asking DAS for %d samples" % (year, len(wanted)), flush=True)
+        for i, (kind, name) in enumerate(wanted, 1):
             try:
                 found = find_mc(name, year) if kind == "MC" else [name]
                 if not found:
@@ -152,8 +154,8 @@ def main():
                     elif not row["full_on_disk_at"]:
                         problems.append("%s: no full disk copy (may be on tape): %s" % (year, dataset))
                     rows.append(row)
-                    print("%-8s %-4s %8.1fM ev %6d files %8.3f TB  %s" % (
-                        year, kind, row["events"] / 1e6, row["files"], row["size_TB"], dataset), flush=True)
+                    print("[%3d/%d %4.0f s] %-4s %8.1fM ev %6d files %8.3f TB  %s" % (
+                        i, len(wanted), time.time() - start, kind, row["events"] / 1e6, row["files"], row["size_TB"], dataset), flush=True)
             except (RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
                 problems.append("%s: query failed: %s (%s)" % (year, name, err))
         tag = year + ("_" + args.only if args.only else "")

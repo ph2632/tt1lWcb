@@ -5,17 +5,30 @@ Events are matched by (run, luminosityBlock, event). Every common branch is clas
 identical, close (float rounding) or different. The verdict depends only on KEY, the
 branches the analysis relies on; other differences are listed for information.
 
-    python3 A2_CompareNano_Run2.py ours.root reference.root --report compare.txt
-    python3 A2_CompareNano_Run2.py ours.root --list variables.md     (list of all variables)
-Needs uproot 4 or newer.
+    python3 A2_Compare_Nano.py ours.root                  reference = Youpeng's file, found by name
+    python3 A2_Compare_Nano.py ours.root reference.root -report compare.txt
+    python3 A2_Compare_Nano.py ours.root -list variables.md          also list all variables
+Needs uproot 4 or newer; if it is missing, the script restarts itself with tt1lWcb/.venv.
 """
 import argparse
+import glob
+import os
 import re
 import sys
+import time
 
-import awkward as ak
-import numpy as np
-import uproot
+try:
+    import awkward as ak
+    import numpy as np
+    import uproot
+except ImportError:
+    _venv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".venv", "bin", "python")
+    if os.environ.get("A2_RESTARTED") or not os.path.exists(_venv):
+        sys.exit("uproot and awkward are needed, and %s does not provide them" % _venv)
+    os.environ["A2_RESTARTED"] = "1"
+    os.execv(_venv, [_venv] + sys.argv)
+
+REFERENCE = "/eos/user/y/youpeng/CustomizedNanoAOD/V0/*/*/%s/*/%s.root"
 
 KEY = """nMuon Muon_pt Muon_eta Muon_mediumId Muon_pfRelIso04_all nElectron Electron_pt Electron_eta
 nJet Jet_pt Jet_eta Jet_mass Jet_btagDeepFlavB Jet_ParticleNetAK4_probb Jet_ParticleNetAK4_probbb
@@ -24,6 +37,16 @@ FatJet_inclParTMDV2_probHbc FatJet_inclParTMDV2_probHbb FatJet_inclParTMDV2_prob
 FatJet_inclParTMDV2_probQCDb FatJet_inclParTMDV2_resonanceMassCorr MET_pt PuppiMET_pt PV_npvs
 genWeight Pileup_nTrueInt nGenPart GenPart_pdgId""".split()
 IDS = ["run", "luminosityBlock", "event"]
+
+
+def find_reference(ours):
+    """Youpeng's Nano made from the same MiniAOD file (same unique file name)."""
+    m = re.match(r"([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})", os.path.basename(ours))
+    primary = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(ours))))
+    found = glob.glob(REFERENCE % (primary, m.group(1))) if m else []
+    if len(found) != 1:
+        sys.exit("%d reference files found for %s; give the reference as second argument" % (len(found), ours))
+    return found[0]
 
 
 def collection(name, names):
@@ -84,15 +107,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("ours")
     ap.add_argument("reference", nargs="?")
-    ap.add_argument("--rtol", type=float, default=1e-2, help="relative tolerance for 'close' (default 0.01)")
-    ap.add_argument("--report", help="write the full branch-by-branch result here")
-    ap.add_argument("--list", help="write the list of variables of the first file here")
+    ap.add_argument("-rtol", type=float, default=1e-2, help="relative tolerance for 'close' (default 0.01)")
+    ap.add_argument("-report", help="write the full branch-by-branch result here")
+    ap.add_argument("-list", help="write the list of variables of the first file here")
     args = ap.parse_args()
+    start = time.time()
+    args.reference = args.reference or find_reference(args.ours)
+    print("INPUT      ours       %s\n           reference  %s" % (args.ours, args.reference))
+    print("OUTPUT     report     %s\n           variables  %s\n" % (args.report or "not written", args.list or "not written"))
     ours = uproot.open(args.ours)["Events"]
     if args.list:
         write_list(ours, args.list)
-    if not args.reference:
-        return 0
     ref = uproot.open(args.reference)["Events"]
 
     ids_o, ids_r = read_ids(ours), read_ids(ref)
@@ -110,7 +135,12 @@ def main():
         print("  %s: %d %s" % (title, len(only), " ".join(sorted(only)[:12])))
         lines += ["%-10s %s" % (title, b) for b in sorted(only)]
     result, stop = {}, int(ir.max()) + 1
-    for b in sorted(b_o & b_r):
+    common = sorted(b_o & b_r)
+    for n, b in enumerate(common, 1):
+        if sys.stdout.isatty() and (n % 10 == 0 or n == len(common)):
+            k = 30 * n // len(common)
+            print("\r[%s] %d/%d branches  elapsed %.0f s " % (
+                "#" * k + "." * (30 - k), n, len(common), time.time() - start), end="" if n < len(common) else "\n", flush=True)
         try:
             x = ours[b].array(library="ak")[io]
             y = ref[b].array(library="ak", entry_stop=stop)[ir]
@@ -134,6 +164,7 @@ def main():
     print("key branches: %d, missing in ours: %s, different: %s, not checkable: %s" % (
         len(KEY), missing or "none", bad or "none", unchecked or "none"))
     ok = not missing and not bad and not unchecked
+    print("time: %.0f s" % (time.time() - start))
     print("VERDICT:", "CONSISTENT" if ok else "CHECK THE KEY BRANCHES ABOVE")
     return 0 if ok else 1
 
