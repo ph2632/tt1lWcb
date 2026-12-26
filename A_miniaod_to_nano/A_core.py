@@ -35,7 +35,7 @@ KB_PER_FILE = 2800
 BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
 WIDTH = 100
 TAILS = 10             # live logs read per refresh of -status
-PART = 15000          # events per job; output file _3 always holds the third block of 15000 events
+PART = 15000          # events per batch job
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
 # (branch dev-part-UL-ttH of hss-nano).
@@ -345,9 +345,8 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
 
 def make_tasks(files, args, outdir, sample, ids):
     """Split files into (input, first event, events, output). events = -1 means the whole file.
-    Output: <sample>_<file id>.root       the whole MiniAOD file
-            <sample>_<file id>_<n>.root   its n-th block of PART events
-            <sample>_<file id>_ev<first>-<last>.root   any other range of events
+    Output, batch: <sample>_<file id>_<job>_of_<all jobs of this run>.root
+            local: <sample>_<file id>.root for a whole file, else <sample>_<file id>_ev<first>-<last>.root
     and _37scores before .root with -part_scores selected."""
     tasks, left = [], args.events
     for f in files:
@@ -356,21 +355,29 @@ def make_tasks(files, args, outdir, sample, ids):
         for first in range(0, total, step):
             n = min(step, total - first)
             whole = n == f["events"]
-            if whole:
-                part = ""
-            elif step == PART and (n == PART or first + n == f["events"]):
-                part = "_%d" % (first // PART + 1)
-            else:
-                part = "_ev%d-%d" % (first + 1, first + n)
-            name = "%s_%s%s%s.root" % (sample, ids[f["name"]], part, "" if args.part_scores == "all" else "_37scores")
+            part = "" if whole else "_ev%d-%d" % (first + 1, first + n)
             src = f["name"] if ":" in f["name"] else REDIRECTOR + f["name"]
             tasks.append({"input": src, "first": first, "events": n, "maxevents": -1 if whole else n,
-                          "output": os.path.join(outdir, name)})
+                          "output": (sample + "_" + ids[f["name"]], part)})
         if left is not None:
             left -= total
             if left <= 0:
                 break
+    for n, t in enumerate(tasks, 1):
+        stem, part = t["output"]
+        if args.where == "batch":
+            part = "_%0*d_of_%d" % (len(str(len(tasks))), n, len(tasks))
+        t["output"] = os.path.join(outdir, stem + part + ("" if args.part_scores == "all" else "_37scores") + ".root")
     return tasks
+
+
+def other_outputs(tasks, outdir, sample, ids):
+    """Nano files already in outdir from the same MiniAOD files but from another split of the events."""
+    ours = {os.path.basename(t["output"]) for t in tasks}
+    stems = {"%s_%s" % (sample, ids[t["input"].replace(REDIRECTOR, "", 1)]) for t in tasks}
+    ending = re.compile(r"(_ev\d+-\d+|_\d+(_of_\d+)?)?(_37scores)?\.root$")
+    return sorted(x for x in (os.listdir(outdir) if os.path.isdir(outdir) else [])
+                  if x not in ours and ending.sub("", x) in stems)
 
 
 def on_eos(path):
@@ -553,7 +560,8 @@ def progress(cluster, tasks, jobs, readings):
         if events is not None:
             readings[n] = (clock, events, max(1, clock - jobs[n]["since"]))
         elif n in readings:
-            readings[n] = (clock,) + readings[n][1:]
+            when, old, runtime = readings[n]   # no answer: go on from the last reading, at the same speed
+            readings[n] = (clock, old * (1 + (clock - when) / runtime), runtime + clock - when)
     speeds = [readings[n][1] / readings[n][2] for n in running if n in readings]
     mean = sum(speeds) / len(speeds) if speeds else 0
     now = {}
@@ -567,7 +575,7 @@ def progress(cluster, tasks, jobs, readings):
     return now, len(running) > len(chosen)
 
 
-def status_lines(workdir, log, tasks, readings):
+def status_lines(workdir, log, tasks, readings, name=True):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
     answered = ask_condor(cluster, jobs)
@@ -576,8 +584,8 @@ def status_lines(workdir, log, tasks, readings):
     total = sum(t["events"] for t in tasks)
     now, estimated = progress(cluster, tasks, jobs, readings) if answered else ({}, False)
     done += sum(now.values())
-    top = [banner("Run  | %s/   (cluster %s)" % (near(workdir), cluster))]
-    bottom = "%s job%s, %s%.1f%% events done" % (
+    top = []
+    bottom = ("cluster %s:  " % cluster if name else "") + "%s job%s, %s%.1f%% events done" % (
         ", ".join("%d/%d %s" % (count[k], len(tasks), k) for k in (
             "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
         "" if len(tasks) == 1 else "s", "~" if estimated else "", 100.0 * done / total)
@@ -607,10 +615,10 @@ def status_lines(workdir, log, tasks, readings):
     return top + [banner(bottom)], ended
 
 
-def show_status(workdir, log, tasks, every):
-    """Print the state of the jobs; on a terminal, refresh it in place until all jobs have ended."""
+def show_status(workdir, log, tasks, every, name=True):
+    """Print the state of the jobs, with the cluster number if name is set; on a terminal, refresh it in place until all jobs have ended."""
     readings = {}
-    lines, ended = status_lines(workdir, log, tasks, readings)
+    lines, ended = status_lines(workdir, log, tasks, readings, name)
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         return
@@ -630,7 +638,7 @@ def show_status(workdir, log, tasks, every):
             if ended:
                 break
             time.sleep(every)
-            lines, ended = status_lines(workdir, log, tasks, readings)
+            lines, ended = status_lines(workdir, log, tasks, readings, name)
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
     finally:
@@ -791,7 +799,8 @@ def main(year, doc=None):
     if is_data:
         sample += "_" + campaign
     outdir = os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")
-    tasks = make_tasks(files, args, outdir, sample, file_ids(every))
+    ids = file_ids(every)
+    tasks = make_tasks(files, args, outdir, sample, ids)
     total = sum(t["events"] for t in tasks)
     sites = list_sites(dataset)
 
@@ -819,6 +828,7 @@ def main(year, doc=None):
     percent = 100.0 * total / whole
     share = "%d of %s events (%s%%)" % (
         total, events_text(whole), "%.0f" % percent if percent >= 10 else "%.2g" % percent)
+    others = other_outputs(tasks, outdir, sample, ids) if args.where != "grid" else []
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
     print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
     table([
@@ -839,7 +849,10 @@ def main(year, doc=None):
         ("Output file", "%s%s" % (os.path.basename(tasks[0]["output"]),
                                   "" if len(tasks) == 1 else " and %d more" % (len(tasks) - 1))),
         ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))])
-        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else []))
+        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else [])
+        + ([("Warning", ["%d file%s from another split of the same MiniAOD in this folder: do not use both," % (
+                len(others), "" if len(others) == 1 else "s"),
+                         "the same events may count twice (%s%s)" % (others[0], "" if len(others) == 1 else ", ...")])] if others else []))
     print(banner("ETA  ~ " + eta), flush=True)
     if args.where == "local" and total > LOCAL_LIMIT and not args.force:
         sys.exit("\nSTOPPED: %d events would take about %s here on lxplus, which is shared.\n"
@@ -870,9 +883,9 @@ def main(year, doc=None):
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
         rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
-        table(rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:])
+        table(rows)
         if cluster and args.watch and sys.stdout.isatty():
-            show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch)
+            show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch, name=False)
         return
 
     steps.begin("Process %d events" % total)
