@@ -118,6 +118,19 @@ def words(seconds):
     return "%d h %d min" % (s // 3600, s // 60 % 60)
 
 
+def events_text(n):
+    return "%.2fM" % (n / 1e6) if n >= 1e6 else "%d" % n
+
+
+def link_output(outdir, name):
+    """Link the output folder on EOS next to the scripts; AFS is too small for the files."""
+    link = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if not os.path.lexists(link):
+        os.makedirs(outdir, exist_ok=True)
+        os.symlink(outdir, link)
+    return near(link) + "/" if os.path.realpath(link) == os.path.realpath(outdir) else None
+
+
 def near(path):
     """The path relative to the current folder if it is inside it."""
     rel = os.path.relpath(path)
@@ -374,11 +387,26 @@ queue input, first, nev, out from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
             args.threads, max(4000, 2000 * args.threads), args.hours * 3600))
     steps.done("done, packed release %.0f MB" % (os.path.getsize(sandbox) / 1e6))
+    cluster = None
     if args.submit:
-        subprocess.run(["condor_submit", "A1.sub"], cwd=workdir, check=True)
-        print("Follow the jobs with: condor_q")
+        p = subprocess.run(["condor_submit", "A1.sub"], cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        found = re.search(r"submitted to cluster (\d+)", p.stdout)
+        if p.returncode != 0 or not found:
+            sys.exit("condor_submit failed in %s:\n%s" % (workdir, p.stdout.strip()))
+        cluster = found.group(1)
+    rows = [("Status", "SUBMITTED to HTCondor, cluster %s; the output files come when the jobs end" % cluster if cluster else
+             "ONLY PREPARED, NOT SUBMITTED: no event is processed yet"),
+            ("Jobs", "%d jobs, up to %d events each" % (len(tasks), max(t["events"] for t in tasks))),
+            ("Each job", "%d core, %d MB memory, at most %d h, 2 retries if it fails" % (
+                args.threads, max(4000, 2000 * args.threads), args.hours)),
+            ("Software", "%s (%.0f MB)" % (sandbox, os.path.getsize(sandbox) / 1e6)),
+            ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
+    if cluster:
+        rows += [("Follow", "condor_q %s" % cluster), ("Cancel", "condor_rm %s" % cluster)]
     else:
-        print("NOTHING SUBMITTED. Job file: %s\nAdd -submit to submit." % jdl)
+        rows += [("Submit", "(cd %s && condor_submit A1.sub)" % near(workdir))]
+    return rows
 
 
 def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
@@ -496,8 +524,14 @@ def main(year, doc=None):
         eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %H:%M", time.localtime(time.time() + eta)))
     else:
         longest = max(t["events"] for t in tasks) if args.where == "batch" else args.events_per_job or 20000
-        eta = "%.0f CPU hours in total, about %s per job, plus the waiting time in the queue" % (
-            total / SPEED / 3600, words(longest / SPEED))
+        eta = "about %d min per job once it starts, %.1f CPU hours in total" % (
+            longest / SPEED / 60 + 1, total / SPEED / 3600)
+    whole = sum(f["events"] for f in every)
+    share = "%s of %s events: %.3g%% of the sample" % (events_text(total), events_text(whole), 100.0 * total / whole)
+    if total == whole:
+        share = "all %s events of the sample" % events_text(whole)
+    elif len(inputs) == 1:
+        share += ", %.3g%% of file %d/%d" % (100.0 * total / used_events, index[inputs[0]], len(every))
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
     print("-" * WIDTH)
     print(" A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
@@ -510,10 +544,8 @@ def main(year, doc=None):
          ("Conditions", conditions),
          ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
          ("Whole sample", "%d files, %.2fM events, %.0f GB, %.2f GB per file" % (
-             len(every), sum(f["events"] for f in every) / 1e6, gb, gb / len(every)))],
-        [("This run", "%d events%s from %d of %d files%s" % (
-            total, "" if args.events else " (all)", len(inputs), len(every),
-            "" if args.where == "local" else ", up to %d events per job" % longest)),
+             len(every), whole / 1e6, gb, gb / len(every)))],
+        [("This run", share),
          ("Input file", "%d/%d: %s%s" % (index[inputs[0]], len(every), os.path.basename(inputs[0]),
                                          "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1))),
          ("Input size", "%.2f GB, %d events, %.0f kB per event" % (used_gb, used_events, 1e6 * used_gb / used_events)),
@@ -544,6 +576,8 @@ def main(year, doc=None):
         steps.begin("Write the CRAB configuration")
         write_crab(dataset, is_data, cfg, args, workdir, year, steps)
         return rule("end", words(time.time() - steps.start))
+    link = None if args.tag else link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
+    output_rows = [("Output folder", [outdir + "/"] + (["same as %s" % link] if link else []))]
     worker = os.path.join(workdir, "worker.sh")
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
@@ -551,8 +585,10 @@ def main(year, doc=None):
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
-        submit_batch(tasks, cfg, worker, args, workdir, steps)
-        return rule("end", words(time.time() - steps.start))
+        rows = submit_batch(tasks, cfg, worker, args, workdir, steps)
+        print("-" * WIDTH)
+        table([rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:]])
+        return rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
 
     steps.begin("Process %d events" % total)
     env = dict(os.environ, A1_REPORT=str(max(1, min(100, total // 100))))
@@ -571,8 +607,9 @@ def main(year, doc=None):
     print("-" * WIDTH)
     rows = [("Status", "OK, all %d events are in the output" % total if all(good) else
              "INCOMPLETE: %d of %d files are good" % (sum(good), len(good))),
+            ("Events", share),
             ("Variables", "%s, %s" % (results[0].get("branches", "?"), scores)),
-            ("Output folder", outdir + "/"),
+            output_rows[0],
             ("Output file", [("" if ok else "BAD  ") + os.path.basename(t["output"]) for t, ok in zip(tasks, good)]),
             ("Output size", "%.1f MB, %.2f kB per event" % (made / 1e6, made / 1e3 / max(1, done))),
             ("Speed", "%.1f events/s, start-up included" % (done / max(1, sum(res["seconds"] for res in results)))),
