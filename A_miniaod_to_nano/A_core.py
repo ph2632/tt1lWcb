@@ -169,15 +169,14 @@ def rule(name, text=""):
 
 
 class Steps:
-    """Numbered steps with a timer, one row each: '[1/4] Check the release and the grid proxy: OK (0:00:04)'."""
+    """Steps with a timer, one row each: 'Check the release and the grid proxy: OK (0:00:04)'."""
 
-    def __init__(self, total):
-        self.total, self.n, self.start, self.t0 = total, 0, time.time(), None
+    def __init__(self):
+        self.start = self.t0 = time.time()
 
     def begin(self, text):
-        self.n += 1
         self.t0 = time.time()
-        print("[%d/%d] %s: " % (self.n, self.total, text), end="", flush=True)
+        print("%s: " % text, end="", flush=True)
 
     def done(self, text="done"):
         print("%s (%s)" % (text, hms(time.time() - self.t0)), flush=True)
@@ -666,7 +665,7 @@ def main(year, doc=None):
     args = parse(year, doc)
     if args.status:
         return show_status(*last_batch_run(args, year), every=args.watch)
-    steps = Steps(4 if args.where == "local" else 3)
+    steps = Steps()
 
     steps.begin("Check the release and the grid proxy")
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
@@ -775,7 +774,7 @@ def main(year, doc=None):
     env = dict(os.environ, A1_REPORT=str(max(1, min(100, total // 100))))
     results = []
     for i, t in enumerate(tasks):
-        label = "[%d/%d]" % (steps.n, steps.total) + (" file %d/%d" % (i + 1, len(tasks)) if len(tasks) > 1 else "")
+        label = "Process" + (" file %d/%d" % (i + 1, len(tasks)) if len(tasks) > 1 else "")
         results.append(run_with_bar([worker, cfg, t["input"], str(t["first"]), str(t["maxevents"]), t["output"],
                                      str(args.threads)], t["events"], os.path.join(workdir, "task_%d.log" % i), env, label))
 
