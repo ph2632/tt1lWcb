@@ -502,10 +502,10 @@ def status_lines(workdir, log, tasks):
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
     top = [banner("Run  | %s/   (cluster %s)" % (near(workdir), cluster))]
-    bottom = "%s job%s   %d of %d events done (%.0f%%)" % (
-        ", ".join("%d %s" % (count[k], k) for k in (
+    bottom = "%s job%s, %.1f%% events done" % (
+        ", ".join("%d/%d %s" % (count[k], len(tasks), k) for k in (
             "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
-        "" if len(tasks) == 1 else "s", done, total, 100.0 * done / total)
+        "" if len(tasks) == 1 else "s", 100.0 * done / total)
     if not answered:
         bottom += "   (from the job log, condor_q does not answer)"
     lines = []
