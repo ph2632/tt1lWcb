@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""A1: list the MiniAODv2 (UL) inputs of the tt1l W->cb analysis and measure them.
+"""A0: list the MiniAODv2 (UL) inputs of the tt1l W->cb analysis and measure them.
 
 For each year it asks DAS which datasets exist, and stores events, files, size
 and the sites that hold a full copy on disk. It only reads: no jobs, no downloads.
 
 Needs a valid grid proxy (X509_USER_PROXY) and /cvmfs. Examples:
-    python3 A1_make_sample_list.py --years 2017 --only Vcb
-    python3 A1_make_sample_list.py --years 2016pre 2016post 2017 2018
-Output: samples_<year>.json (input of A3) and a table on the screen.
+    python3 A0_SampleList_Run2.py --years 2017 --only Vcb
+    python3 A0_SampleList_Run2.py --years 2016pre 2016post 2017 2018
+Output: samples_<year>.json (input of A1) and a table on the screen.
 """
 import argparse
 import json
@@ -74,7 +74,8 @@ WZ_TuneCP5_13TeV-pythia8
 ZZ_TuneCP5_13TeV-pythia8
 """.split()
 
-# Data: single-lepton datasets, copied from NanoTTH-Wcb/productions/data/*.conf.
+# Data: single-lepton datasets from NanoTTH-Wcb/productions/data/*.conf. Five 2018 versions
+# listed there are INVALID in DAS (checked 26 Dec 2026) and are replaced by the valid ones.
 # 2017 G and H are left out: they are special runs (5 TeV, low pileup).
 DATA = {
     "2016pre": ["/Single%s/Run2016%s_UL2016_MiniAODv2-%s/MINIAOD" % t for t in (
@@ -87,8 +88,8 @@ DATA = {
     "2017": ["/Single%s/Run2017%s-UL2017_MiniAODv2-v1/MINIAOD" % (l, r)
              for l in ("Muon", "Electron") for r in "BCDEF"],
     "2018": ["/%s/Run2018%s-UL2018_MiniAODv2_GT36-%s/MINIAOD" % t for t in (
-        ("SingleMuon", "A", "v1"), ("SingleMuon", "B", "v1"), ("SingleMuon", "C", "v2"), ("SingleMuon", "D", "v1"),
-        ("EGamma", "A", "v1"), ("EGamma", "B", "v1"), ("EGamma", "C", "v1"), ("EGamma", "D", "v2"))],
+        ("SingleMuon", "A", "v2"), ("SingleMuon", "B", "v2"), ("SingleMuon", "C", "v3"), ("SingleMuon", "D", "v2"),
+        ("EGamma", "A", "v1"), ("EGamma", "B", "v1"), ("EGamma", "C", "v1"), ("EGamma", "D", "v3"))],
 }
 
 
@@ -101,7 +102,11 @@ def das(query):
 
 
 def find_mc(primary, year):
-    recs = das("dataset=/%s/%s*/MINIAODSIM" % (primary, CAMPAIGN[year]))
+    # "-106X" right after the campaign keeps the nominal samples and drops the special
+    # pileup and tracking productions.
+    if year.startswith("2016") and primary.startswith("QCD_HT"):
+        primary = primary.replace("TuneCP5_13TeV", "TuneCP5_PSWeights_13TeV")  # their name in 2016
+    recs = das("dataset=/%s/%s-106X*/MINIAODSIM" % (primary, CAMPAIGN[year]))
     return sorted({d["name"] for r in recs for d in r.get("dataset", []) if d.get("name")})
 
 
@@ -113,7 +118,7 @@ def measure(dataset):
                 summary = s
     sites = sorted({s["name"] for r in das("site dataset=%s" % dataset) for s in r.get("site", [])
                     if s.get("kind", "").lower() == "disk" and s.get("name")
-                    and str(s.get("dataset_fraction", "")).startswith("100")})
+                    and s.get("nfiles") and s.get("nfiles") == s.get("total_files")})
     size = summary.get("file_size", summary.get("size", 0))
     return {"dataset": dataset, "events": summary.get("nevents", 0), "files": summary.get("nfiles", 0),
             "size_TB": round(size / 1e12, 4), "full_on_disk_at": sites}
