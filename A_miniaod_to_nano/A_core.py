@@ -376,6 +376,22 @@ def on_eos(path):
     return "root://eosuser.cern.ch/" + path if path.startswith("/eos/user/") else path
 
 
+def remove_old_packages(keep):
+    """Remove packages of an earlier release that are over a day old and that no job in the queue needs."""
+    old = [x for x in glob.glob(os.path.join(os.path.dirname(keep), RELEASE + "_*.tgz"))
+           if x != keep and time.time() - os.path.getmtime(x) > 86400]
+    if not old:
+        return
+    try:
+        p = subprocess.run(["condor_q", "-af", "Environment", "Env"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    for x in old if p.returncode == 0 else []:
+        if os.path.basename(x) not in p.stdout:
+            os.remove(x)
+
+
 def pack_release(args, workdir):
     """The built release as one file, which every batch job unpacks. The name contains a checksum
     of the names, sizes and times of its files, so a package is made only when the release changes."""
@@ -388,6 +404,7 @@ def pack_release(args, workdir):
                 info = os.lstat(path)
                 digest.update(("%s %d %d\n" % (os.path.relpath(path, args.cmssw), info.st_size, info.st_mtime)).encode())
     sandbox = os.path.join(args.outbase, "sandbox", "%s_%s.tgz" % (RELEASE, digest.hexdigest()[:10]))
+    remove_old_packages(sandbox)
     if os.path.exists(sandbox):
         return sandbox, False
     os.makedirs(os.path.dirname(sandbox), exist_ok=True)
