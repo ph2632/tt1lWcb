@@ -397,7 +397,7 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps):
         f.write("""universe = vanilla
 executable = %s
 arguments = %s $(minifile) $(firstevent) $(nevents) $(nanofile) %d
-environment = "SANDBOX=%s"
+environment = "SANDBOX=%s A1_REPORT=200"
 transfer_input_files = %s
 transfer_output_files = ""
 should_transfer_files = YES
@@ -494,6 +494,17 @@ def ask_condor(cluster, jobs):
     return p.returncode == 0
 
 
+def running_events(cluster, number):
+    """Events that a running job has processed, from the end of its live log on the batch node."""
+    try:
+        p = subprocess.run(["condor_tail", "-stderr", "-maxbytes", "30000", "%s.%d" % (cluster, number)],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    found = re.findall(r"Begin processing the (\d+)\w\w record", p.stdout.decode(errors="replace"))
+    return int(found[-1]) - 1 if found else 0
+
+
 def status_lines(workdir, log, tasks):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
@@ -501,6 +512,11 @@ def status_lines(workdir, log, tasks):
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
+    running = [n for n, j in enumerate(jobs) if j["state"] == "RUNNING"]
+    now = {}
+    if answered and len(running) <= 10:   # one call per job, so only for small runs
+        now = {n: min(running_events(cluster, n), tasks[n]["events"]) for n in running}
+        done += sum(now.values())
     top = [banner("Run  | %s/   (cluster %s)" % (near(workdir), cluster))]
     bottom = "%s job%s, %.1f%% events done" % (
         ", ".join("%d/%d %s" % (count[k], len(tasks), k) for k in (
@@ -516,6 +532,8 @@ def status_lines(workdir, log, tasks):
         if j["state"] == "RUNNING":
             text = "since %s, %d min" % (time.strftime("%H:%M", time.localtime(j["since"])),
                                          (time.time() - j["since"]) / 60)
+            if n in now:
+                text += ", %.0f%%" % (100.0 * now[n] / t["events"])
         elif j["state"] == "DONE":
             text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
                 "%.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else "NO OUTPUT FILE")
