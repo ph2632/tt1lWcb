@@ -25,6 +25,7 @@ CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
+MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, plus KB_PER_FILE
 KB_PER_FILE = 2800
@@ -138,13 +139,19 @@ def near(path):
     return path if rel.startswith("..") else rel
 
 
-def table(blocks):
-    """Print blocks of (label, value) rows; a value that is a list takes several lines."""
+def table_lines(blocks):
+    """Rows of (label, value); a value that is a list takes several lines."""
+    lines = []
     for rows in blocks:
         for label, value in rows:
             for i, line in enumerate(value if isinstance(value, list) else [value]):
-                print(" %-15s | %s" % ("" if i else label, line))
-        print("-" * WIDTH, flush=True)
+                lines.append(" %-15s | %s" % ("" if i else label, line))
+        lines.append("-" * WIDTH)
+    return lines
+
+
+def table(blocks):
+    print("\n".join(table_lines(blocks)), flush=True)
 
 
 def rule(name, text=""):
@@ -386,7 +393,7 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue input, first, nev, out from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
-            args.threads, max(4000, 2000 * args.threads), args.hours * 3600))
+            args.threads, MEMORY * args.threads, args.hours * 3600))
     steps.done("done, packed release %.0f MB" % (os.path.getsize(sandbox) / 1e6))
     cluster = None
     if args.submit:
@@ -400,73 +407,115 @@ queue input, first, nev, out from tasks.txt
              "ONLY PREPARED, NOT SUBMITTED: no event is processed yet"),
             ("Jobs", "%d jobs, up to %d events each" % (len(tasks), max(t["events"] for t in tasks))),
             ("Each job", "%d core, %d MB memory, at most %d h, 2 retries if it fails" % (
-                args.threads, max(4000, 2000 * args.threads), args.hours)),
+                args.threads, MEMORY * args.threads, args.hours)),
             ("Software", "%s (%.0f MB)" % (sandbox, os.path.getsize(sandbox) / 1e6)),
             ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
     if cluster:
         rows += [("Follow", "python3 %s -status" % near(os.path.abspath(sys.argv[0]))), ("Cancel", "condor_rm %s" % cluster)]
     else:
         rows += [("Submit", "(cd %s && condor_submit A1.sub)" % near(workdir))]
-    return rows
+    return rows, cluster
 
 
-def job_states(log):
-    """State of each job from the HTCondor event log: {job number: (state, time, detail)}."""
+def log_time(text):
+    """Time in a HTCondor log: '2026-12-26 21:31:14' or, without the year, '12/26 21:31:14'."""
+    if "/" in text:
+        t = time.mktime(time.strptime("%d/%s" % (time.localtime().tm_year, text), "%Y/%m/%d %H:%M:%S"))
+        return t if t < time.time() + 86400 else time.mktime(
+            time.strptime("%d/%s" % (time.localtime().tm_year - 1, text), "%Y/%m/%d %H:%M:%S"))
+    return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M:%S"))
+
+
+def job_states(log, njobs):
+    """State of each job from the HTCondor event log. Reading this file does not load the batch system."""
     names = {"000": "WAITING", "001": "RUNNING", "004": "WAITING", "005": "ENDED", "007": "WAITING",
              "009": "REMOVED", "012": "HELD", "013": "WAITING"}
-    states, job = {}, None
+    jobs = [dict(state="WAITING", since=None, start=None, detail="") for _ in range(njobs)]
+    if not os.path.exists(log):
+        return jobs
+    job = None
     with open(log, errors="replace") as f:
         for line in f:
             m = re.match(r"(\d{3}) \(\d+\.(\d+)\.\d+\) (\S+ \d\d:\d\d:\d\d)", line)
             if m:
-                job = int(m.group(2)) if m.group(1) in names else None
+                job = jobs[int(m.group(2))] if m.group(1) in names else None
                 if job is not None:
-                    states[job] = (names[m.group(1)], m.group(3), "")
-            elif job is not None and states[job][0] == "HELD" and line.strip() and not states[job][2]:
-                states[job] = states[job][:2] + (line.strip(),)
-            elif job is not None and states[job][0] == "ENDED":
+                    job.update(state=names[m.group(1)], since=log_time(m.group(3)), detail="")
+                    if job["state"] == "RUNNING":
+                        job["start"] = job["since"]
+            elif job is not None and job["state"] == "HELD" and line.strip() and not job["detail"]:
+                job["detail"] = line.strip()
+            elif job is not None and job["state"] == "ENDED":
                 m = re.search(r"termination \((?:return value|signal) (\d+)\)", line)
                 if m:
                     ok = "Normal" in line and m.group(1) == "0"
-                    states[job] = ("DONE" if ok else "FAILED", states[job][1], "" if ok else line.strip())
-    return states
+                    job.update(state="DONE" if ok else "FAILED", detail="" if ok else line.strip())
+    return jobs
 
 
-def show_status(args, year):
-    logs = glob.glob(os.path.join(args.workdir, "%s_batch_*" % year, "log", "*.log"))
-    if not logs:
-        sys.exit("No batch run of %s was submitted from %s" % (year, args.workdir))
-    log = max(logs, key=os.path.getmtime)
-    workdir = os.path.dirname(os.path.dirname(log))
-    with open(os.path.join(workdir, "tasks.json")) as f:
-        tasks = json.load(f)["tasks"]
-    states = job_states(log)
+def status_lines(workdir, log, tasks):
     cluster = os.path.basename(log)[:-len(".log")]
-    count = collections.Counter(states[j][0] for j in states)
-    done = sum(tasks[j]["events"] for j in states if states[j][0] == "DONE")
+    jobs = job_states(log, len(tasks))
+    count = collections.Counter(j["state"] for j in jobs)
+    done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
     rows = [("Run", "%s/   (cluster %s)" % (near(workdir), cluster)),
             ("Jobs", "%d: %s" % (len(tasks), ", ".join("%d %s" % (count[k], k) for k in (
                 "WAITING", "RUNNING", "DONE", "FAILED", "HELD", "REMOVED") if count[k]))),
             ("Events", "%d of %d done (%.0f%%)" % (done, total, 100.0 * done / total))]
     lines = []
-    for j in sorted(states):
-        state, when, detail = states[j]
-        if len(tasks) > 10 and state not in ("FAILED", "HELD"):
+    for n, (t, j) in enumerate(zip(tasks, jobs)):
+        if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
             continue
-        out = tasks[j]["output"]
-        size = "%.1f MB" % (os.path.getsize(out) / 1e6) if state == "DONE" and os.path.exists(out) else ""
-        if state == "DONE" and not size:
-            size = "OUTPUT FILE MISSING"
-        lines.append("%-4d %-8s since %s  %s  %s" % (j, state, when, os.path.basename(out), size))
-        if detail:
-            lines.append("     " + detail)
-        if state == "FAILED":
-            lines.append("     see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, j))))
+        text = ""
+        if j["state"] in ("WAITING", "RUNNING", "HELD") and j["since"]:
+            text = words(max(0, time.time() - j["since"]))
+        elif j["start"]:
+            text = "in " + words(j["since"] - j["start"])
+        if j["state"] == "DONE":
+            text += ", %.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else ", NO OUTPUT FILE"
+        lines.append("%-3d %-7s  %-24s %s" % (n, j["state"], text, re.sub(r"^.+_(?=[0-9A-F]{8})", "", os.path.basename(t["output"]))))
+        if j["detail"]:
+            lines.append("    " + j["detail"])
+        if j["state"] == "FAILED":
+            lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
         rows.append(("Each job" if len(tasks) <= 10 else "Problems", lines))
-    print("-" * WIDTH)
-    table([rows])
+    ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
+    return ["-" * WIDTH] + table_lines([rows]), ended
+
+
+def show_status(workdir, log, tasks, every):
+    """Print the state of the jobs; on a terminal, refresh it in place until all jobs have ended."""
+    lines, ended = status_lines(workdir, log, tasks)
+    if not sys.stdout.isatty() or not every or ended:
+        print("\n".join(lines))
+        return
+    height = 0
+    try:
+        while True:
+            size = shutil.get_terminal_size((WIDTH, 24))
+            note = "" if ended else "%s, refreshed every %g s. Ctrl-C closes this view, the jobs continue." % (
+                time.strftime("%H:%M:%S"), every)
+            view = [x[:size.columns - 1] for x in lines + ([note] if note else [])][:max(5, size.lines - 1)]
+            print(("\033[%dA" % height if height else "") + "\n".join(x + "\033[K" for x in view) + "\033[J", flush=True)
+            height = len(view)
+            if ended:
+                break
+            time.sleep(every)
+            lines, ended = status_lines(workdir, log, tasks)
+    except KeyboardInterrupt:
+        print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
+
+
+def last_batch_run(args, year):
+    logs = glob.glob(os.path.join(args.workdir, "%s_batch_*" % year, "log", "*.log"))
+    if not logs:
+        sys.exit("No batch run of %s was submitted from %s" % (year, args.workdir))
+    log = max(logs, key=lambda x: int(os.path.basename(x)[:-len(".log")]))
+    workdir = os.path.dirname(os.path.dirname(log))
+    with open(os.path.join(workdir, "tasks.json")) as f:
+        return workdir, log, json.load(f)["tasks"]
 
 
 def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
@@ -514,6 +563,8 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
+    ap.add_argument("-watch", type=float, default=3, metavar="S",
+                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 3)")
     ap.add_argument("-sample", default="TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8",
                     help="primary dataset name or full DAS name (default: the signal)")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
@@ -544,7 +595,7 @@ def parse(year, doc):
 def main(year, doc=None):
     args = parse(year, doc)
     if args.status:
-        return show_status(args, year)
+        return show_status(*last_batch_run(args, year), every=args.watch)
     steps = Steps(4 if args.where == "local" else 3)
     rule("start")
 
@@ -646,10 +697,13 @@ def main(year, doc=None):
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
-        rows = submit_batch(tasks, cfg, worker, args, workdir, steps)
+        rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
         print("-" * WIDTH)
         table([rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:]])
-        return rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
+        rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
+        if cluster and args.watch and sys.stdout.isatty():
+            show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch)
+        return
 
     steps.begin("Process %d events" % total)
     env = dict(os.environ, A1_REPORT=str(max(1, min(100, total // 100))))
