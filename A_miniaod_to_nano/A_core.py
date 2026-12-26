@@ -31,6 +31,7 @@ KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, pl
 KB_PER_FILE = 2800
 BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
 WIDTH = 100
+PART = 15000          # events per job; output file _3 always holds the third block of 15000 events
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
 # (branch dev-part-UL-ttH of hss-nano).
@@ -335,7 +336,10 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
 
 def make_tasks(files, args, outdir, sample, ids):
     """Split files into (input, first event, events, output). events = -1 means the whole file.
-    Output: <sample>_<file id>[_ev<first>-<last>][_allParT].root"""
+    Output: <sample>_<file id>.root       the whole MiniAOD file
+            <sample>_<file id>_<n>.root   its n-th block of PART events
+            <sample>_<file id>_ev<first>-<last>.root   any other range of events
+    and _37scores before .root with -part_scores selected."""
     tasks, left = [], args.events
     for f in files:
         total = f["events"] if left is None else min(f["events"], left)
@@ -343,8 +347,13 @@ def make_tasks(files, args, outdir, sample, ids):
         for first in range(0, total, step):
             n = min(step, total - first)
             whole = n == f["events"]
-            name = "%s_%s%s%s.root" % (sample, ids[f["name"]], "" if whole else "_ev%d-%d" % (first + 1, first + n),
-                                       "_allParT" if args.part_scores == "all" else "")
+            if whole:
+                part = ""
+            elif step == PART and (n == PART or first + n == f["events"]):
+                part = "_%d" % (first // PART + 1)
+            else:
+                part = "_ev%d-%d" % (first + 1, first + n)
+            name = "%s_%s%s%s.root" % (sample, ids[f["name"]], part, "" if args.part_scores == "all" else "_37scores")
             src = f["name"] if ":" in f["name"] else REDIRECTOR + f["name"]
             tasks.append({"input": src, "first": first, "events": n, "maxevents": -1 if whole else n,
                           "output": os.path.join(outdir, name)})
@@ -373,10 +382,12 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps):
     for d in {os.path.dirname(t["output"]) for t in tasks}:
         os.makedirs(d, exist_ok=True)
     jdl = os.path.join(workdir, "A1.sub")
+    # The names of the queue variables must not be HTCondor commands: "input" would be taken as
+    # the standard input file, and the MiniAOD would be copied to the node before the job starts.
     with open(jdl, "w") as f:
         f.write("""universe = vanilla
 executable = %s
-arguments = %s $(input) $(first) $(nev) $(out) %d
+arguments = %s $(minifile) $(firstevent) $(nevents) $(nanofile) %d
 environment = "SANDBOX=%s"
 transfer_input_files = %s
 transfer_output_files = ""
@@ -391,7 +402,7 @@ max_retries = 2
 output = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
-queue input, first, nev, out from tasks.txt
+queue minifile, firstevent, nevents, nanofile from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
             args.threads, MEMORY * args.threads, args.hours * 3600))
     steps.done("done, packed release %.0f MB" % (os.path.getsize(sandbox) / 1e6))
@@ -459,45 +470,46 @@ def status_lines(workdir, log, tasks):
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
-    rows = [("Run", "%s/   (cluster %s)" % (near(workdir), cluster)),
-            ("Jobs", "%d: %s" % (len(tasks), ", ".join("%d %s" % (count[k], k) for k in (
-                "WAITING", "RUNNING", "DONE", "FAILED", "HELD", "REMOVED") if count[k]))),
-            ("Events", "%d of %d done (%.0f%%)" % (done, total, 100.0 * done / total))]
+    head = " Run  | %s/   (cluster %s) " % (near(workdir), cluster)
+    top = [head.center(WIDTH, "-"),
+           " Jobs            | %d: %s   Events | %d of %d done (%.0f%%)" % (
+               len(tasks), ", ".join("%d %s" % (count[k], k) for k in (
+                   "WAITING", "RUNNING", "DONE", "FAILED", "HELD", "REMOVED") if count[k]),
+               done, total, 100.0 * done / total)]
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
             continue
-        text = ""
-        if j["state"] in ("WAITING", "RUNNING", "HELD") and j["since"]:
-            text = words(max(0, time.time() - j["since"]))
-        elif j["start"]:
-            text = "in " + words(j["since"] - j["start"])
-        if j["state"] == "DONE":
-            text += ", %.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else ", NO OUTPUT FILE"
-        lines.append("%-3d %-7s  %-24s %s" % (n, j["state"], text, re.sub(r"^.+_(?=[0-9A-F]{8})", "", os.path.basename(t["output"]))))
+        text = "since " + time.strftime("%m/%d %H:%M:%S", time.localtime(j["since"])) if j["since"] else ""
+        if j["state"] == "RUNNING":
+            text += ", %d min" % ((time.time() - j["since"]) / 60)
+        elif j["state"] == "DONE":
+            text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
+                "%.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else "NO OUTPUT FILE")
+        lines.append("%-3d %-7s  %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
         if j["detail"]:
-            lines.append("    " + j["detail"])
+            lines.append("    " + j["detail"][:160])
         if j["state"] == "FAILED":
             lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
-        rows.append(("Each job" if len(tasks) <= 10 else "Problems", lines))
+        top += table_lines([[("Each job" if len(tasks) <= 10 else "Problems", lines)]])[:-1]
     ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
-    return ["-" * WIDTH] + table_lines([rows]), ended
+    return top, ended
 
 
 def show_status(workdir, log, tasks, every):
     """Print the state of the jobs; on a terminal, refresh it in place until all jobs have ended."""
     lines, ended = status_lines(workdir, log, tasks)
     if not sys.stdout.isatty() or not every or ended:
-        print("\n".join(lines))
+        print("\n".join(lines + ["-" * WIDTH]))
         return
     height = 0
     try:
         while True:
             size = shutil.get_terminal_size((WIDTH, 24))
-            note = "" if ended else "%s, refreshed every %g s. Ctrl-C closes this view, the jobs continue." % (
+            note = "" if ended else " %s, every %g s. Ctrl-C closes this view, the jobs continue " % (
                 time.strftime("%H:%M:%S"), every)
-            view = [x[:size.columns - 1] for x in lines + ([note] if note else [])][:max(5, size.lines - 1)]
+            view = [x[:size.columns - 1] for x in lines[:max(4, size.lines - 2)] + [note.center(WIDTH, "-")]]
             print(("\033[%dA" % height if height else "") + "\n".join(x + "\033[K" for x in view) + "\033[J", flush=True)
             height = len(view)
             if ended:
@@ -570,8 +582,8 @@ def parse(year, doc):
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
     ap.add_argument("-part_scores", choices=["selected", "all"], default="all",
                     help="store all 316 GloParT v2 scores (default) or the 37 that Youpeng stores")
-    ap.add_argument("-events_per_job", type=int, default=15000,
-                    help="batch and grid: events per job, 0 = one job per file (default 15000)")
+    ap.add_argument("-events_per_job", type=int, default=PART,
+                    help="batch and grid: events per job, 0 = one job per file (default %d)" % PART)
     ap.add_argument("-tag", default="", help="extra output folder, to keep a second version (default: none)")
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, default=8, help="batch: maximum run time per job")
