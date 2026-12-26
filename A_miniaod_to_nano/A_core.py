@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import termios
 import threading
 import time
 
@@ -484,7 +485,8 @@ def status_lines(workdir, log, tasks):
             continue
         text = "since " + time.strftime("%m/%d %H:%M:%S", time.localtime(j["since"])) if j["since"] else ""
         if j["state"] == "RUNNING":
-            text += ", %d min" % ((time.time() - j["since"]) / 60)
+            text = "since %s, %d min" % (time.strftime("%H:%M", time.localtime(j["since"])),
+                                         (time.time() - j["since"]) / 60)
         elif j["state"] == "DONE":
             text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
                 "%.1f MB" % (os.path.getsize(t["output"]) / 1e6) if os.path.exists(t["output"]) else "NO OUTPUT FILE")
@@ -505,6 +507,12 @@ def show_status(workdir, log, tasks, every):
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         return
+    # Do not show typed keys: an Enter would move the cursor and leave copies of the table behind.
+    keep = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
+    if keep:
+        quiet = termios.tcgetattr(sys.stdin)
+        quiet[3] &= ~termios.ECHO
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, quiet)
     height = 0
     try:
         while True:
@@ -518,6 +526,9 @@ def show_status(workdir, log, tasks, every):
             lines, ended = status_lines(workdir, log, tasks)
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
+    finally:
+        if keep:
+            termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, keep)
 
 
 def last_batch_run(args, year):
