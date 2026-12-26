@@ -650,7 +650,6 @@ def main(year, doc=None):
     if args.status:
         return show_status(*last_batch_run(args, year), every=args.watch)
     steps = Steps(4 if args.where == "local" else 3)
-    rule("start")
 
     steps.begin("Check the release and the grid proxy")
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
@@ -700,7 +699,7 @@ def main(year, doc=None):
     share = "%d of %s events (%s%%)" % (
         total, events_text(whole), "%.0f" % percent if percent >= 10 else "%.2g" % percent)
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
-    print(banner("A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where)))
+    print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
     table([
          ("Release", RELEASE),
          ("Sample", "%s   (choose with -sample)" % primary),
