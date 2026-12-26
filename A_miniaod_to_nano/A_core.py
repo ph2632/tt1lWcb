@@ -6,6 +6,7 @@ task on lxplus (-where local) or on HTCondor (-where batch). -where grid writes 
 configuration that uses the same cmsRun configuration.
 """
 import argparse
+import collections
 import getpass
 import json
 import os
@@ -23,6 +24,10 @@ CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 8.0           # events/s on one core, measured on lxplus on 26 Dec 2026
+OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
+KB_PER_EVENT = {"selected": 5.4, "all": 5.9}      # custom Nano, 2017 signal
+BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
+WIDTH = 100
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
 # (branch dev-part-UL-ttH of hss-nano).
@@ -103,6 +108,34 @@ def hms(seconds):
     return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60)
 
 
+def words(seconds):
+    s = int(round(seconds))
+    if s < 60:
+        return "%d sec" % s
+    if s < 3600:
+        return "%d min %d sec" % (s // 60, s % 60)
+    return "%d h %d min" % (s // 3600, s // 60 % 60)
+
+
+def near(path):
+    """The path relative to the current folder if it is inside it."""
+    rel = os.path.relpath(path)
+    return path if rel.startswith("..") else rel
+
+
+def table(blocks):
+    """Print blocks of (label, value) rows; a value that is a list takes several lines."""
+    for rows in blocks:
+        for label, value in rows:
+            for i, line in enumerate(value if isinstance(value, list) else [value]):
+                print(" %-15s | %s" % ("" if i else label, line))
+        print("-" * WIDTH, flush=True)
+
+
+def rule(name, text=""):
+    print(("--[%s]" % name + "-" * 12 + (" %s " % text if text else "")).ljust(WIDTH, "-"), flush=True)
+
+
 class Steps:
     """Numbered steps with a timer: '[2/5] Find the input files ... done (0:00:04)'."""
 
@@ -135,6 +168,7 @@ def fail_with_log(code, log):
 def run_with_bar(cmd, total, log, env):
     """Run one task, keep its full output in the log and draw a progress bar from it."""
     tty = sys.stdout.isatty()
+    columns = shutil.get_terminal_size((WIDTH, 24)).columns
     lines = queue.Queue()
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                          errors="replace", env=env)
@@ -170,11 +204,12 @@ def run_with_bar(cmd, total, log, env):
             else:
                 rate = done / max(1e-3, now - first) if now - first > 5 else 0
                 left = hms((total - done) / rate) if rate else "-:--:--"
-                bar = "#" * int(30 * frac) + "." * (30 - int(30 * frac))
-                text = "[%s] %5.1f%%  %d/%d events  %4.1f ev/s  elapsed %s  left %s" % (
-                    bar, 100 * frac, done, total, rate, hms(now - start), left)
+                text = "%3.0f%%  %d/%d  %.1f ev/s  elapsed %s  left %s" % (
+                    100 * frac, done, total, rate, hms(now - start), left)
+                n = max(10, min(30, columns - len(text) - 10))
+                text = "[%s] %s" % (("#" * int(n * frac)).ljust(n, "."), text)
             if tty:
-                print("\r      " + text.ljust(105), end="", flush=True)
+                print("\r      " + text[:columns - 7].ljust(columns - 7), end="", flush=True)
             elif first is not None and int(10 * frac) > shown:
                 shown = int(10 * frac)
                 print("      " + text, flush=True)
@@ -218,6 +253,30 @@ def list_files(dataset):
     return [files[k] for k in sorted(files)]
 
 
+def list_sites(dataset):
+    """Sites with files on disk: [(name, number of files, has all files)], full copies first."""
+    sites = {}
+    for rec in das("site dataset=%s" % dataset):
+        for x in rec.get("site", []):
+            if x.get("kind", "").lower() == "disk" and x.get("name") and x.get("nfiles"):
+                sites[x["name"]] = (x["nfiles"], x["nfiles"] == x.get("total_files"))
+    return sorted(((k, n, full) for k, (n, full) in sites.items()), key=lambda x: (not x[2], -x[1], x[0]))
+
+
+def short_name(primary):
+    """TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8 -> TTToSemiLeptonic_Vcb.
+    Tune variations (TuneCP5up, ...) stay in the name."""
+    return re.sub(r"(_TuneCP5(?=[_-])|_13TeV).*", "", primary)
+
+
+def file_ids(files):
+    """Short identifier of each MiniAOD file: the first 8 characters of its unique name, or the
+    whole name if two files of the sample start with the same 8."""
+    stems = {f["name"]: os.path.basename(f["name"])[:-len(".root")] for f in files}
+    count = collections.Counter(x[:8] for x in stems.values())
+    return {k: x[:8] if count[x[:8]] == 1 else x for k, x in stems.items()}
+
+
 def make_config(year, is_data, args, workdir):
     """Write the cmsRun configuration once, with cmsDriver.py inside the el7 container."""
     y = YEARS[year]
@@ -252,17 +311,18 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     return cfg
 
 
-def make_tasks(files, args, outdir):
-    """Split files into (input, first event, events, output). events = -1 means the whole file."""
+def make_tasks(files, args, outdir, sample, ids):
+    """Split files into (input, first event, events, output). events = -1 means the whole file.
+    Output: <sample>_<file id>[_ev<first>-<last>][_allParT].root"""
     tasks, left = [], args.events
     for f in files:
         total = f["events"] if left is None else min(f["events"], left)
         step = args.events_per_job if args.events_per_job > 0 else total
-        base = os.path.basename(f["name"])[:-len(".root")]
         for first in range(0, total, step):
             n = min(step, total - first)
             whole = n == f["events"]
-            name = base + ("" if whole else "_%d_%d" % (first, first + n)) + ".root"
+            name = "%s_%s%s%s.root" % (sample, ids[f["name"]], "" if whole else "_ev%d-%d" % (first + 1, first + n),
+                                       "_allParT" if args.part_scores == "all" else "")
             src = f["name"] if ":" in f["name"] else REDIRECTOR + f["name"]
             tasks.append({"input": src, "first": first, "events": n, "maxevents": -1 if whole else n,
                           "output": os.path.join(outdir, name)})
@@ -336,9 +396,9 @@ config.Data.inputDataset = '%s'
 config.Data.splitting = 'EventAwareLumiBased'
 config.Data.unitsPerJob = %d
 config.Data.publication = False
-config.Data.outLFNDirBase = '/store/user/%s/tt1lWcb_Nano/%s/%s'
+config.Data.outLFNDirBase = '/store/user/%s/tt1lWcb_Nano/%s'
 config.Site.storageSite = '%s'
-""" % (name[:100], cfg, dataset, args.events_per_job or 20000, getpass.getuser(), args.tag, year, args.crab_site))
+""" % (name[:100], cfg, dataset, args.events_per_job or 20000, getpass.getuser(), os.path.join(args.tag, year), args.crab_site))
     print("      NOTHING SUBMITTED. CRAB configuration: %s" % path)
     if is_data:
         print("      Add config.Data.lumiMask (golden JSON) before submitting data.")
@@ -370,7 +430,7 @@ def parse(year, doc):
                     help="store the usual 37 GloParT v2 scores (default) or all 316")
     ap.add_argument("-events_per_job", type=int, default=15000,
                     help="batch and grid: events per job, 0 = one job per file (default 15000)")
-    ap.add_argument("-tag", default="test", help="version folder of the output, e.g. V1 (default: test)")
+    ap.add_argument("-tag", default="", help="extra output folder, to keep a second version (default: none)")
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, default=8, help="batch: maximum run time per job")
     ap.add_argument("-force", action="store_true", help="local: allow more than %d events" % LOCAL_LIMIT)
@@ -393,7 +453,7 @@ def parse(year, doc):
 def main(year, doc=None):
     args = parse(year, doc)
     steps = Steps(5 if args.where == "local" else 4)
-    print("=" * 78 + "\n A1  MiniAODv2 -> custom NanoAODv9   year %s   mode %s\n" % (year, args.where) + "=" * 78)
+    rule("start", "A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
 
     steps.begin("Check the release and the grid proxy")
     if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
@@ -409,49 +469,79 @@ def main(year, doc=None):
     files = [f for f in every if not args.file or args.file in f["name"]]
     if not files:
         sys.exit("no file matches '%s'" % args.file)
-    primary, processed = dataset.split("/")[1:3]
-    outdir = os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC", primary, processed)
-    if args.part_scores == "all":
-        outdir += "_allParT"
-    tasks = make_tasks(files, args, outdir)
+    primary, processed, tier = dataset.split("/")[1:]
+    campaign, conditions = processed.split("-", 1)
+    sample = short_name(primary)
+    if is_data:
+        sample += "_" + campaign
+    outdir = os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")
+    tasks = make_tasks(files, args, outdir, sample, file_ids(every))
     total = sum(t["events"] for t in tasks)
-    steps.done("%d files, %.2fM events, %.2f TB in the dataset" % (
-        len(every), sum(f["events"] for f in every) / 1e6, sum(f["size"] for f in every) / 1e12))
+    sites = list_sites(dataset)
+    steps.done()
 
+    size = {REDIRECTOR + f["name"]: f["size"] for f in every}
+    gb = sum(size.values()) / 1e9
     inputs = sorted({t["input"] for t in tasks})
-    print("\n  INPUT   %s" % dataset)
-    for name in inputs[:3]:
-        print("          %s" % name)
-    if len(inputs) > 3:
-        print("          ... and %d more files" % (len(inputs) - 3))
-    print("  EVENTS  %d%s in %d job%s, about %s of CPU time" % (
-        total, "" if args.events else " (all)", len(tasks), "" if len(tasks) == 1 else "s", hms(total / SPEED)))
-    print("  SCORES  GloParT v2, %s" % ("all 316" if args.part_scores == "all" else "the usual 37"))
-    if args.where != "grid":
-        print("  OUTPUT  %s/" % outdir)
-        for t in tasks[:3]:
-            print("          %s" % os.path.basename(t["output"]))
-        if len(tasks) > 3:
-            print("          ... and %d more files" % (len(tasks) - 3))
+    scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
+    full = ["%s (all files)" % name for name, n, ok in sites if ok]
+    part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
+    if len(part) > 4:
+        part = part[:4] + ["%d more sites" % (len(part) - 4)]
+    first = inputs[0].split("/")
+    kb = KB_PER_EVENT[args.part_scores]
+    if args.where == "local":
+        eta = OVERHEAD + total / SPEED
+        eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %H:%M", time.localtime(time.time() + eta)))
+    else:
+        longest = max(t["events"] for t in tasks) if args.where == "batch" else args.events_per_job or 20000
+        eta = "%.0f CPU hours in total, about %s per job, plus the waiting time in the queue" % (
+            total / SPEED / 3600, words(longest / SPEED))
+    exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
+    print()
+    print("-" * WIDTH)
+    table([
+        [("Sample", "%s   (choose with -sample)" % sample),
+         ("Full name", primary),
+         ("Campaign", campaign),
+         ("Conditions", conditions),
+         ("Data tier", tier),
+         ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
+         ("Whole sample", "%d files, %.2fM events, %.0f GB, %.2f GB per file" % (
+             len(every), sum(f["events"] for f in every) / 1e6, gb, gb / len(every)))],
+        [("This run", "%d events%s from %d/%d files%s" % (
+            total, "" if args.events else " (all)", len(inputs), len(every),
+            "" if args.where == "local" else ", up to %d events per job" % longest)),
+         ("Input file", "%s%s (%.2f GB)" % ("/".join(first[-2:]), "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1),
+                                       size[inputs[0]] / 1e9)),
+         ("Read through", REDIRECTOR),
+         ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores)),
+         ("ETA", eta)],
+    ] + ([] if args.where == "grid" else [[
+        ("Output folder", outdir + "/"),
+        ("Output file", "%s%s" % (os.path.basename(tasks[0]["output"]),
+                                  "" if len(tasks) == 1 else " and %d more" % (len(tasks) - 1))),
+        ("Output size", "about %s" % ("%.0f MB" % (total * kb / 1e3) if total * kb < 1e6 else "%.1f GB" % (total * kb / 1e6)))]
+        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else [])]))
     if args.where == "local" and total > LOCAL_LIMIT and not args.force:
         sys.exit("\nSTOPPED: %d events would take about %s here on lxplus, which is shared.\n"
                  "  Test:       add  -events 1000\n  Everything: add  -where batch\n"
-                 "  Really run it here:  add  -force" % (total, hms(total / SPEED)))
+                 "  Really run it here:  add  -force" % (total, words(total / SPEED)))
 
     workdir = os.path.join(args.workdir, "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S")))
     os.makedirs(workdir)
-    print("  LOGS    %s/" % workdir)
 
     steps.begin("Write the cmsRun configuration (cmsDriver.py)")
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
         json.dump({"dataset": dataset, "options": vars(args), "tasks": tasks}, f, indent=1)
-    steps.done(os.path.basename(cfg))
+    steps.done("done, configuration and logs in %s" % near(workdir))
 
     if args.where == "grid":
         steps.begin("Write the CRAB configuration")
         write_crab(dataset, is_data, cfg, args, workdir, year)
-        return steps.done()
+        steps.done()
+        return rule("end", words(time.time() - steps.start))
     worker = os.path.join(workdir, "worker.sh")
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
@@ -460,7 +550,8 @@ def main(year, doc=None):
     if args.where == "batch":
         steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
         submit_batch(tasks, cfg, worker, args, workdir)
-        return steps.done()
+        steps.done()
+        return rule("end", words(time.time() - steps.start))
 
     steps.begin("Process %d events" % total)
     env = dict(os.environ, A1_REPORT=str(max(1, min(100, total // 100))))
@@ -473,16 +564,24 @@ def main(year, doc=None):
     steps.done()
 
     steps.begin("Check the output")
-    bad = 0
-    for t, res in zip(tasks, results):
-        ok = res.get("events") == t["events"] and os.path.isfile(t["output"])
-        bad += not ok
-        print("      %s  %s events of %d, %s branches, %s kB/event\n          %s" % (
-            "OK " if ok else "BAD", res.get("events", "?"), t["events"], res.get("branches", "?"),
-            res.get("kB", "?"), t["output"]))
-    steps.done("%d of %d files are good" % (len(tasks) - bad, len(tasks)))
-    print("\nTotal time %s" % hms(time.time() - steps.start))
-    if bad:
-        sys.exit("Some outputs are not complete, see the logs in %s" % workdir)
-    print("Next, compare with Youpeng's Nano:\n  python3 %s %s" % (
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "A2_Compare_Nano.py"), tasks[0]["output"]))
+    good = [res.get("events") == t["events"] and os.path.isfile(t["output"]) for t, res in zip(tasks, results)]
+    steps.done()
+    made = sum(os.path.getsize(t["output"]) for t, ok in zip(tasks, good) if ok)
+    done = sum(res.get("events", 0) for res in results)
+    here = os.path.dirname(os.path.abspath(__file__))
+    print()
+    print("-" * WIDTH)
+    rows = [("Status", "OK, all %d events are in the output" % total if all(good) else
+             "INCOMPLETE: %d of %d files are good" % (sum(good), len(good))),
+            ("Variables", "%s, %s" % (results[0].get("branches", "?"), scores)),
+            ("Output folder", outdir + "/"),
+            ("Output file", [("" if ok else "BAD  ") + os.path.basename(t["output"]) for t, ok in zip(tasks, good)]),
+            ("Output size", "%.1f MB, %.2f kB per event" % (made / 1e6, made / 1e3 / max(1, done))),
+            ("Speed", "%.1f events/s, start-up included" % (done / max(1, sum(res["seconds"] for res in results)))),
+            ("Logs", near(workdir) + "/")]
+    if all(good):
+        rows.append(("Next", "python3 %s %s" % (near(os.path.join(here, "A2_Compare_Nano.py")), tasks[0]["output"])))
+    table([rows])
+    rule("end", words(time.time() - steps.start))
+    if not all(good):
+        sys.exit(1)

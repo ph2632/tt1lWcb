@@ -28,7 +28,9 @@ except ImportError:
     os.environ["A2_RESTARTED"] = "1"
     os.execv(_venv, [_venv] + sys.argv)
 
-REFERENCE = "/eos/user/y/youpeng/CustomizedNanoAOD/V0/*/*/%s/*/%s.root"
+from A_core import short_name
+
+REFERENCE = "/eos/user/y/youpeng/CustomizedNanoAOD/V0"   # <year>/<MC or Data>/<sample>/<campaign>
 
 KEY = """nMuon Muon_pt Muon_eta Muon_mediumId Muon_pfRelIso04_all nElectron Electron_pt Electron_eta
 nJet Jet_pt Jet_eta Jet_mass Jet_btagDeepFlavB Jet_ParticleNetAK4_probb Jet_ParticleNetAK4_probbb
@@ -40,10 +42,14 @@ IDS = ["run", "luminosityBlock", "event"]
 
 
 def find_reference(ours):
-    """Youpeng's Nano made from the same MiniAOD file (same unique file name)."""
-    m = re.match(r"([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})", os.path.basename(ours))
-    primary = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(ours))))
-    found = glob.glob(REFERENCE % (primary, m.group(1))) if m else []
+    """Youpeng's Nano made from the same MiniAOD file. Our file name is
+    <sample>_<start of the MiniAOD file name>[_ev<first>-<last>][_allParT].root"""
+    m = re.match(r"(.+)_([0-9A-F]{8}(?:-[0-9A-F-]{27})?)(?:_ev\d+-\d+)?(?:_allParT)?\.root$", os.path.basename(ours))
+    found = []
+    for d in glob.glob(REFERENCE + "/*/*/*/*") if m else []:
+        primary, processed = d.split("/")[-2:]
+        if m.group(1) in (short_name(primary), short_name(primary) + "_" + processed.split("-")[0]):
+            found += glob.glob("%s/%s*.root" % (d, m.group(2)))
     if len(found) != 1:
         sys.exit("%d reference files found for %s; give the reference as second argument" % (len(found), ours))
     return found[0]
@@ -164,7 +170,6 @@ def main():
     print("key branches: %d, missing in ours: %s, different: %s, not checkable: %s" % (
         len(KEY), missing or "none", bad or "none", unchecked or "none"))
     ok = not missing and not bad and not unchecked
-    print("time: %.0f s" % (time.time() - start))
     print("VERDICT:", "CONSISTENT" if ok else "CHECK THE KEY BRANCHES ABOVE")
     return 0 if ok else 1
 
