@@ -480,15 +480,16 @@ def main(year, doc=None):
     sites = list_sites(dataset)
     steps.done()
 
-    size = {REDIRECTOR + f["name"]: f["size"] for f in every}
-    gb = sum(size.values()) / 1e9
+    gb = sum(f["size"] for f in every) / 1e9
     inputs = sorted({t["input"] for t in tasks})
     scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
     full = ["%s (all files)" % name for name, n, ok in sites if ok]
     part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
     if len(part) > 4:
         part = part[:4] + ["%d more sites" % (len(part) - 4)]
-    first = inputs[0].split("/")
+    index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
+    used = [every[index[name] - 1] for name in inputs]
+    used_gb, used_events = sum(f["size"] for f in used) / 1e9, sum(f["events"] for f in used)
     kb = KB_PER_EVENT[args.part_scores]
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
@@ -501,19 +502,19 @@ def main(year, doc=None):
     print()
     print("-" * WIDTH)
     table([
-        [("Sample", "%s   (choose with -sample)" % sample),
-         ("Full name", primary),
+        [("Data tier", "%s -> custom NanoAODv9" % tier),
+         ("Sample", "%s   (choose with -sample)" % primary),
          ("Campaign", campaign),
          ("Conditions", conditions),
-         ("Data tier", tier),
          ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
          ("Whole sample", "%d files, %.2fM events, %.0f GB, %.2f GB per file" % (
              len(every), sum(f["events"] for f in every) / 1e6, gb, gb / len(every)))],
-        [("This run", "%d events%s from %d/%d files%s" % (
+        [("This run", "%d events%s from %d of %d files%s" % (
             total, "" if args.events else " (all)", len(inputs), len(every),
             "" if args.where == "local" else ", up to %d events per job" % longest)),
-         ("Input file", "%s%s (%.2f GB)" % ("/".join(first[-2:]), "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1),
-                                       size[inputs[0]] / 1e9)),
+         ("Input file", "%d/%d: %s%s" % (index[inputs[0]], len(every), os.path.basename(inputs[0]),
+                                         "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1))),
+         ("Input size", "%.2f GB, %d events, %.0f kB per event" % (used_gb, used_events, 1e6 * used_gb / used_events)),
          ("Read through", REDIRECTOR),
          ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores)),
          ("ETA", eta)],
