@@ -147,19 +147,21 @@ def near(path):
     return path if rel.startswith("..") else rel
 
 
-def table_lines(blocks):
+def table_lines(rows):
     """Rows of (label, value); a value that is a list takes several lines."""
     lines = []
-    for rows in blocks:
-        for label, value in rows:
-            for i, line in enumerate(value if isinstance(value, list) else [value]):
-                lines.append(" %-15s | %s" % ("" if i else label, line))
-        lines.append("-" * WIDTH)
+    for label, value in rows:
+        for i, line in enumerate(value if isinstance(value, list) else [value]):
+            lines.append(" %-15s | %s" % ("" if i else label, line))
     return lines
 
 
-def table(blocks):
-    print("\n".join(table_lines(blocks)), flush=True)
+def table(rows):
+    print("\n".join(table_lines(rows)), flush=True)
+
+
+def banner(text):
+    return (" %s " % text).center(WIDTH, "-")
 
 
 def rule(name, text=""):
@@ -447,7 +449,7 @@ def log_time(text):
 
 
 def job_states(log, njobs):
-    """State of each job from the HTCondor event log. Reading this file does not load the batch system."""
+    """State of each job from the HTCondor event log."""
     names = {"000": "IDLE", "001": "RUNNING", "004": "IDLE", "005": "ENDED", "007": "IDLE", "009": "REMOVED",
              "010": "SUSPENDED", "011": "RUNNING", "012": "HELD", "013": "IDLE"}
     jobs = [dict(state="IDLE", since=None, start=None, detail="") for _ in range(njobs)]
@@ -473,9 +475,29 @@ def job_states(log, njobs):
     return jobs
 
 
+def ask_condor(cluster, jobs):
+    """Take the state of the jobs that are still in the queue from condor_q. Jobs that have ended
+    leave the queue; their result stays the one of the event log."""
+    names = {"1": "IDLE", "2": "RUNNING", "3": "REMOVED", "5": "HELD", "6": "RUNNING", "7": "SUSPENDED"}
+    try:
+        p = subprocess.run(["condor_q", cluster, "-af", "ProcId", "JobStatus", "EnteredCurrentStatus", "HoldReason"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    for line in p.stdout.splitlines() if p.returncode == 0 else []:
+        proc, code, since, reason = (line.split(None, 3) + [""])[:4]
+        if proc.isdigit() and since.isdigit() and int(proc) < len(jobs) and code in names:
+            job = jobs[int(proc)]
+            job.update(state=names[code], since=int(since), detail=reason if code == "5" else "")
+            if code == "2":
+                job["start"] = int(since)
+    return p.returncode == 0
+
+
 def status_lines(workdir, log, tasks):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
+    answered = ask_condor(cluster, jobs)
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
@@ -485,6 +507,8 @@ def status_lines(workdir, log, tasks):
     bottom = ", ".join("%d %s" % (count[k], k.lower()) for k in (
         "IDLE", "RUNNING", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED")
         if count[k] or k not in ("FAILED", "REMOVED"))
+    if not answered:
+        bottom += "   (condor_q does not answer, read from the job log)"
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
@@ -502,9 +526,9 @@ def status_lines(workdir, log, tasks):
         if j["state"] == "FAILED":
             lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
-        top += table_lines([[("Each job" if len(tasks) <= 10 else "Problems", lines)]])[:-1]
+        top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
     ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
-    return top + [(" %s " % bottom).center(WIDTH, "-")], ended
+    return top + [banner(bottom)], ended
 
 
 def show_status(workdir, log, tasks, every):
@@ -592,8 +616,8 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
-    ap.add_argument("-watch", type=float, default=5, metavar="S",
-                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 5)")
+    ap.add_argument("-watch", type=float, default=15, metavar="S",
+                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 15)")
     ap.add_argument("-sample", default="TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8",
                     help="primary dataset name or full DAS name (default: the signal)")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
@@ -641,7 +665,7 @@ def main(year, doc=None):
     files = [f for f in every if not args.file or args.file in f["name"]]
     if not files:
         sys.exit("\nno file matches '%s'" % args.file)
-    primary, processed, tier = dataset.split("/")[1:]
+    primary, processed, _ = dataset.split("/")[1:]
     campaign, conditions = processed.split("-", 1)
     sample = short_name(primary)
     if is_data:
@@ -664,41 +688,39 @@ def main(year, doc=None):
     mb = (KB_PER_EVENT[args.part_scores] * total + KB_PER_FILE * len(tasks)) / 1e3
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
-        eta = "about %s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
+        eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     else:
         longest = max(t["events"] for t in tasks) if args.where == "batch" else args.events_per_job or 20000
-        eta = "about %.0f to %.0f min per job once it starts, up to %.1f CPU hours in total" % (
-            longest / SPEED / 60 + 1, longest / SPEED_BATCH / 60 + 1, total / SPEED_BATCH / 3600)
+        low, high = longest / SPEED / 60 + 1, longest / SPEED_BATCH / 60 + 1
+        all_jobs = total / SPEED_BATCH / 60 + len(tasks)
+        eta = "%.0f to %.0f min per job once it starts, up to %s of CPU in total" % (
+            low, high, "%.0f min" % all_jobs if all_jobs < 120 else "%.0f hours" % (all_jobs / 60))
     whole = sum(f["events"] for f in every)
     percent = 100.0 * total / whole
-    share = "%d events = %s%% of the sample (%s events)" % (
-        total, "%.0f" % percent if percent >= 10 else "%.2g" % percent, events_text(whole))
+    share = "%d of %s events (%s%%)" % (
+        total, events_text(whole), "%.0f" % percent if percent >= 10 else "%.2g" % percent)
     exist = sum(os.path.exists(t["output"]) for t in tasks) if args.where != "grid" else 0
-    print("-" * WIDTH)
-    print(" A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where))
-    print("-" * WIDTH)
+    print(banner("A1  MiniAODv2 -> custom NanoAODv9   %s   %s" % (year, args.where)))
     table([
-        [("Release", RELEASE),
-         ("Data tier", "%s -> custom NanoAODv9" % tier),
+         ("Release", RELEASE),
          ("Sample", "%s   (choose with -sample)" % primary),
          ("Campaign", campaign),
          ("Conditions", conditions),
          ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
-         ("Whole sample", "%d files, %.2fM events, %.0f GB, %.2f GB per file" % (
-             len(every), whole / 1e6, gb, gb / len(every)))],
-        [("This run", share),
+         ("This run", "%s, %d of %d files (%.2f GB each, %.0f GB in total)" % (
+             share, len(inputs), len(every), gb / len(every), gb)),
          ("Input file", "%d/%d: %s%s" % (index[inputs[0]], len(every), os.path.basename(inputs[0]),
                                          "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1))),
          ("Input size", "%.2f GB, %d events, %.0f kB per event" % (used_gb, used_events, 1e6 * used_gb / used_events)),
          ("Read through", REDIRECTOR),
          ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores)),
-         ("ETA", eta)],
-    ] + ([] if args.where == "grid" else [[
+    ] + ([] if args.where == "grid" else [
         ("Output folder", outdir + "/"),
         ("Output file", "%s%s" % (os.path.basename(tasks[0]["output"]),
                                   "" if len(tasks) == 1 else " and %d more" % (len(tasks) - 1))),
-        ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))]
-        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else [])]))
+        ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))])
+        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(tasks)))] if exist else []))
+    print(banner("ETA  ~ " + eta), flush=True)
     if args.where == "local" and total > LOCAL_LIMIT and not args.force:
         sys.exit("\nSTOPPED: %d events would take about %s here on lxplus, which is shared.\n"
                  "  Test:       add  -events 1000\n  Everything: add  -where batch\n"
@@ -727,8 +749,7 @@ def main(year, doc=None):
     if args.where == "batch":
         steps.begin("Pack the release and prepare %d batch jobs" % len(tasks))
         rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
-        print("-" * WIDTH)
-        table([rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:]])
+        table(rows[:1] + [("Events", share)] + rows[1:3] + output_rows + rows[3:])
         rule("end", words(time.time() - steps.start) + ("" if args.submit else " (preparation only)"))
         if cluster and args.watch and sys.stdout.isatty():
             show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch)
@@ -748,7 +769,6 @@ def main(year, doc=None):
     made = sum(os.path.getsize(t["output"]) for t, ok in zip(tasks, good) if ok)
     done = sum(res.get("events", 0) for res in results)
     here = os.path.dirname(os.path.abspath(__file__))
-    print("-" * WIDTH)
     rows = [("Status", "OK, all %d events are in the output" % total if all(good) else
              "INCOMPLETE: %d of %d files are good" % (sum(good), len(good))),
             ("Events", share),
@@ -760,7 +780,7 @@ def main(year, doc=None):
             ("Logs", near(workdir) + "/")]
     if all(good):
         rows.append(("Next", "python3 %s %s" % (near(os.path.join(here, "A2_Compare_Nano.py")), tasks[0]["output"])))
-    table([rows])
+    table(rows)
     rule("end", words(time.time() - steps.start))
     if not all(good):
         sys.exit(1)
