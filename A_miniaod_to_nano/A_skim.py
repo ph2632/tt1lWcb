@@ -64,6 +64,7 @@ def _preselect(process):
     tables = [x for x in tables if x.label() in process.nanoAOD_step.moduleNames()]
     process.a1AllEvents = cms.OutputModule('NanoAODOutputModule',
         fileName=cms.untracked.string('file:all_events.root'),
+        dataset=cms.untracked.PSet(dataTier=cms.untracked.string('NANOAODSIM'), filterName=cms.untracked.string('')),   # for CRAB
         outputCommands=cms.untracked.vstring('drop *', 'keep nanoaodFlatTable_genWeightsTable__*',
             'keep nanoaodFlatTable_genWeightsTable_PS_*', 'keep nanoaodFlatTable_puTable_*_*'))
     process.a1AllEvents_step = cms.EndPath(process.a1AllEvents)

@@ -58,6 +58,9 @@ def fail(code, text):
     # CRAB takes the first FrameworkError of the report as the exit code of the job
     code = int(code)
     report = open(XML).read() if os.path.exists(XML) else ""
+    if "<FrameworkError " in report:   # the one of cmsRun says more, for example 8020: file not opened
+        print("FAILED: %s (%d)" % (text, code))
+        return
     if "<FrameworkJobReport>" not in report or "</FrameworkJobReport>" not in report:
         report = "<FrameworkJobReport>\n</FrameworkJobReport>\n"
     error = '<FrameworkError ExitStatus="%d" Type="A1">\n<![CDATA[\n%s\n]]>\n</FrameworkError>\n' % (code, text)
@@ -148,8 +151,8 @@ def in_cmssw(args, lines, folder, ask=False):
     can type an answer in the terminal), the exit code."""
     script = os.path.join(folder, "crab_commands.sh")
     with open(script, "w") as f:
-        f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
-                "eval \"$(scramv1 runtime -sh)\"\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
+        f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nset -e\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
+                "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
     command = [core.CONTAINER, "--command-to-run", "/bin/bash", script]
     if ask:
         return subprocess.call(command)
@@ -201,7 +204,8 @@ def write_files(samples, plans, is_data, year, args, workdir):
             skim = core.PRESELECT if args.skim != "none" else ""
             if skim and text.count(skim) != 1:
                 sys.exit("\nunexpected cmsRun configuration, cannot prepare it for CRAB")
-            f.write(text.replace(skim, named + skim) if skim else text)
+            f.write((text.replace(skim, named + skim) if skim else text) +
+                    "\nprocess.MessageLogger.cerr.FwkReport.reportEvery = 1000\n")
         with open(script, "w") as f:
             f.write(JOB.replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
                     .replace("@PRIMARY@", p["primary"]).replace("@OUTPUT@", p["name"] + ".root"))
