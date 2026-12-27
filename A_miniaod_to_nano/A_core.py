@@ -45,7 +45,7 @@ NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
 # -skim stepB: fraction of events in the final file, by sample name; the first match counts. Estimated from the
 # official NanoAODv9 on 27 Dec 2026. A skimmed event takes 3.4 kB.
-KEPT = [("ST_tW_.*inclusiveDecays", 0.6), ("TTToSemiLeptonic_Vcb", 0.10), ("TTToHadronic_bbDPS", 0.01), ("TTToHadronic", 0.001),
+KEPT = [("ST_tW_.*inclusiveDecays", 0.2), ("TTToSemiLeptonic_Vcb", 0.10), ("TTToHadronic_bbDPS", 0.01), ("TTToHadronic", 0.001),
         ("TT(To|bb).*(DPS|4f)", 0.10), ("TTTo2L2Nu", 0.125), ("TTToSemi", 0.105), ("TTZ|TTW|ttH|TWZ|tWZ", 0.20), ("ST_", 0.016),
         ("QCD", 0.0003), ("WW|WZ|ZZ", 0.031), ("WJets|ZJets|DYJets", 0.004), ("", 0.2)]
 SKIMMED = 3.4
