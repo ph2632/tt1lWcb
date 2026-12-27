@@ -20,7 +20,7 @@ NO_SKIM = "/ST_tW_(top|antitop)_5f_inclusiveDecays_"
 
 # one of the 1-lepton triggers of step B, except for the samples that serve for the trigger turn-ons
 TRIGGERS = {"16": "Ele27_WPTight_Gsf IsoMu24 IsoTkMu24",
-            "17": "Ele32_WPTight_Gsf_L1DoubleEG Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu27 IsoMu24_eta2p1",
+            "17": "Ele32_WPTight_Gsf_L1DoubleEG Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu27",
             "18": "Ele32_WPTight_Gsf Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu24"}
 NO_TRIGGER = "/(TTToSemiLeptonic_Vcb|TTTo2L2Nu)_"
 
