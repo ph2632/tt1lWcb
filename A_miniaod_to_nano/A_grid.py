@@ -22,7 +22,7 @@ MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MAX_EVENTS = 300000     # per job, about 4 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
-FULL = 0.26             # s per fully processed event: the first CRAB test, 20,350 ttW events in 7 jobs, 27 Dec 2026
+FULL = 0.21             # s per fully processed event: the first CRAB test, 20,350 ttW events in 7 jobs, 27 Dec 2026
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
 SITES = {"cern": "T3_CH_CERNBOX", "cms": "T2_CH_CERN"}
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
