@@ -25,6 +25,7 @@ TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # 0.26 is the 2017 signal on batch; 0.04 is an estimate, to be replaced by the first CRAB test.
 READ, FULL = 0.04, 0.26
 SITES = {"cern": "T3_CH_CERNBOX", "ihep": "T2_CN_Beijing"}
+LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
 FOLDER = {"cern": "tt1lWcb_Nano", "ihep": "Antonis_tt1lWcb"}
 
 # CRAB runs this in the CMSSW environment. It must end with code 0: CRAB takes errors from FrameworkJobReport.xml.
@@ -154,15 +155,32 @@ def plan(sample, args):
             "minutes": int(min(1250, max(180, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
 
-def in_cmssw(args, lines, folder):
-    """Run shell lines in the CMSSW environment of the el7 container; returns their output."""
+def in_cmssw(args, lines, folder, ask=False):
+    """Run shell lines in the CMSSW environment of the el7 container. Returns their output or, with ask (the user
+    can type an answer in the terminal), the exit code."""
     script = os.path.join(folder, "crab_commands.sh")
     with open(script, "w") as f:
         f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
                 "eval \"$(scramv1 runtime -sh)\"\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
-    p = subprocess.run([core.CONTAINER, "--command-to-run", "/bin/bash", script], stdout=subprocess.PIPE,
+    command = [core.CONTAINER, "--command-to-run", "/bin/bash", script]
+    if ask:
+        return subprocess.call(command)
+    p = subprocess.run(command, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace")
     return p.stdout
+
+
+def crab_login(args, folder):
+    """CRAB's server needs a credential of the user on myproxy.cern.ch. About once a month this asks for the passphrase of
+    the grid certificate, in the terminal; the passphrase goes only to the grid tools."""
+    stamp = os.path.join(args.workdir, "crab_login.txt")
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < LOGIN_DAYS * 86400:
+        return
+    print("CRAB login, needed about once a month: type the passphrase of your grid certificate if asked.", flush=True)
+    if in_cmssw(args, ["%s createmyproxy --days 30" % CRAB], folder, ask=True) != 0:
+        sys.exit("CRAB login FAILED. Nothing was submitted.")
+    with open(stamp, "w") as f:
+        f.write("last crab createmyproxy: %s\n" % time.strftime("%Y-%m-%d %H:%M"))
 
 
 def write_files(samples, plans, is_data, year, args, workdir):
@@ -239,6 +257,7 @@ def run(samples, is_data, year, args, steps):
     if not args.submit:
         print("NOTHING SUBMITTED. The same command with  -submit  sends the jobs.")
         return
+    crab_login(args, workdir)
     for p in plans:
         steps.begin("Submit %s" % p["name"])
         log = in_cmssw(args, ["%s submit -c '%s' --proxy '%s'" % (CRAB, p["config"], args.proxy)], workdir)
