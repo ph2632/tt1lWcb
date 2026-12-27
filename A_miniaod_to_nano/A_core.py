@@ -31,8 +31,8 @@ RELEASE = "CMSSW_10_6_31"
 ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
-# The two EOS areas of a user, 1 TB each: (server, folder). 2017 goes to the first, the other years to the second.
-AREAS = {"2017": ("root://eosuser.cern.ch", "/eos/user/{0[0]}/{0}"), "": ("root://eoscms.cern.ch", "/eos/cms/store/user/{0}")}
+# The two EOS areas of a user, 1 TB each: (server, folder). All Nano goes to cms (Antonis, 27 Dec 2026), the trees of step B to cern.
+AREAS = {"cern": ("root://eosuser.cern.ch", "/eos/user/{0[0]}/{0}"), "cms": ("root://eoscms.cern.ch", "/eos/cms/store/user/{0}")}
 # -store ihep: the Nano files go to T2_CN_Beijing, in this folder instead of <outbase>
 IHEP = "root://cceos.ihep.ac.cn:1094//eos/ihep/cms/store/user/%s/Antonis_tt1lWcb"
 LXPLUS_EVENTS = 2000   # interactive runs with more events get a warning, see lxplus_warning()
@@ -376,6 +376,8 @@ def events_text(n):
 def link_output(outdir, name):
     """Link the output folder on EOS next to the scripts; AFS is too small for the files."""
     link = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    if os.path.islink(link) and os.readlink(link) != outdir:
+        os.remove(link)   # an older output folder
     if not os.path.lexists(link):
         os.makedirs(outdir, exist_ok=True)
         os.symlink(outdir, link)
@@ -581,14 +583,18 @@ def full_names(words, listed):
     commas or spaces."""
     known = {}
     with open(listed) as f:
-        for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+)", f.read(), re.M):
-            known.setdefault(short_name(name.split("/")[1] if name.startswith("/") else name), []).append(name)
+        for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+|/\w+/Run\d+[/\w-]+)", f.read(), re.M):
+            run = re.match(r"/(\w+)/(Run\d+\w)", name)   # data: SingleMuon_Run2017B
+            known.setdefault("_".join(run.groups()) if run else short_name(
+                name.split("/")[1] if name.startswith("/") else name), []).append(name)
     names = []
     for word in re.split(r"[\s,\[\]]+", " ".join(words)):
         if not word:
             continue
         if word in known and len(known[word]) == 1:
             names += known[word]
+        elif any(x.startswith(word + "_Run") for x in known):   # data: all runs of SingleMuon
+            names += [y for x in known if x.startswith(word + "_Run") for y in known[x]]
         elif word.startswith("/") or "Tune" in word:
             names.append(word)
         else:
@@ -907,9 +913,9 @@ def on_eos(path):
     return path
 
 
-def area(year):
-    """The user's EOS folder for the Nano files of this year."""
-    return AREAS.get(year, AREAS[""])[1].format(getpass.getuser())
+def area(name):
+    """The user's folder for the Nano files in the EOS area cern or cms."""
+    return AREAS[name][1].format(getpass.getuser()) + "/tt1lWcb_Nano"
 
 
 def remove_old_packages(keep):
@@ -1401,9 +1407,9 @@ def parse(year, doc):
                     help="stepB = batch: keep only events that can be used in step B (cuts in skim_core.py), and only its variables; "
                          "lepton = only the loose lepton cut before GloParT (A_skim.py); none = all events. The sums of weights "
                          "are always those of all events. Default: stepB on batch if B1_branches_<year>.txt exists, else none")
-    ap.add_argument("-store", choices=["cern", "cms", "ihep"],
-                    help="where the Nano files go: cern = /eos/user (default), cms = /eos/cms/store/user (grid only, and its "
-                         "default for 2016 and 2018), ihep = IHEP (batch only)")
+    ap.add_argument("-data", action="store_true", help="the data in A1_samples_<year>_data.txt instead of the MC samples")
+    ap.add_argument("-store", choices=["cms", "cern", "ihep"], default="cms",
+                    help="where the Nano files go: cms = /eos/cms/store/user/<you> (default), cern = /eos/user, ihep = IHEP (batch only)")
     ap.add_argument("-block", type=float, metavar="GB",
                     help="batch: make at most this much Nano in one run, 0 = no limit (default 200, for -store ihep 1000)")
     ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
@@ -1418,8 +1424,7 @@ def parse(year, doc):
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, help="batch: maximum run time per job (default: from its events)")
     ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
-    ap.add_argument("-outbase", help="where the Nano files go (default: tt1lWcb_Nano in your EOS home for 2017, in "
-                         "/eos/cms/store/user/<you> for the other years)")
+    ap.add_argument("-outbase", help="another folder for the Nano files (default: tt1lWcb_Nano in the area of -store)")
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
@@ -1431,7 +1436,7 @@ def parse(year, doc):
         return args
     if not year:
         ap.error("choose the period, for example  -year 2018")
-    args.samples = args.samples or os.path.join(here, "A1_samples_%s.txt" % year)
+    args.samples = args.samples or os.path.join(here, "A1_samples_%s%s.txt" % (year, "_data" if args.data else ""))
     if args.events is not None and args.events <= 0:
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
@@ -1441,12 +1446,11 @@ def parse(year, doc):
             os.path.abspath(__file__)), "B1_branches_%s.txt" % (year or args.year))) else "none"
     if args.skim == "stepB" and args.where == "local":
         ap.error("-skim stepB works only with -where batch or grid")
-    args.store = args.store or ("cms" if args.where == "grid" and year != "2017" else "cern")
-    if args.store == "ihep" and args.where != "batch" or args.store == "cms" and args.where != "grid":
-        ap.error("-store ihep works only with -where batch, -store cms only with -where grid")
+    if args.store == "ihep" and args.where != "batch":
+        ap.error("-store ihep works only with -where batch")
     if args.block is None:
         args.block = 1000 if args.store == "ihep" else 200
-    args.outbase = args.outbase or area(year) + "/tt1lWcb_Nano"
+    args.outbase = args.outbase or area("cern" if args.store == "cern" else "cms")
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
     return args
 
@@ -1485,7 +1489,9 @@ def main(year=None, doc=None):
         import A_grid
         return A_grid.run(samples, is_data, year, args, steps)
 
-    run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
+    run_name = None
+    while not run_name or os.path.exists(os.path.join(args.workdir, run_name)):   # not in the same second as another run
+        run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
     pieces = os.path.join(args.tmp, "pieces", run_name)
     planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
     outputs = [t["final"] for p in planned for t in p]
@@ -1494,6 +1500,8 @@ def main(year=None, doc=None):
     exist, busy = set(sizes(outputs)), set()
     if args.store == "ihep":
         exist |= {x for x in outputs if os.path.exists(at_cern[x])}
+    if args.where == "batch" and args.outbase == area("cms"):   # the 2017 signal and ttW were made in the other area
+        exist |= {x for x in outputs if os.path.exists(at_cern[x].replace(args.outbase, area("cern")))}
     together, free, step, coming = 1, None, 0, 0
     if args.where == "batch":
         queued = in_queue(args)
@@ -1646,7 +1654,7 @@ def main(year=None, doc=None):
                    "together": together, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
-    if not args.tag and args.store == "cern":
+    if not args.tag and args.store != "ihep":
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     worker = os.path.join(workdir, "worker.sh")
     scripts = os.path.dirname(os.path.abspath(__file__))

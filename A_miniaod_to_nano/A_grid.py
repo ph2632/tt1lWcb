@@ -238,7 +238,7 @@ def run(samples, is_data, year, args, steps):
     core.table([("Setup", "%s, CRAB, %s" % (core.RELEASE, {"none": "no skim", "lepton": "early cuts before GloParT only",
                                                            "stepB": "skim: early cuts before GloParT, then the cuts of step B"}[args.skim])),
                 ("Samples", lines), ("Output site", SITES[args.store])])
-    gb, space = sum(p["gb"] for p in plans), core.free_space(args.outbase) if args.store == "cern" else None
+    gb, space = sum(p["gb"] for p in plans), core.free_space(args.outbase)
     if space is not None and gb > 0.9 * space and not args.force:
         sys.exit("\nSTOPPED: the output needs about %.0f GB and %.0f GB are free on EOS. Use fewer samples, or add  -force" % (gb, space))
 

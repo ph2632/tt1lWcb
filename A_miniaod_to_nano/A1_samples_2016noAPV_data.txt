@@ -1,0 +1,8 @@
+# Data of the single-lepton triggers, 2016noAPV: used with  -data ; a line that starts with # is skipped.
+# The golden JSON is not applied in A1.
+/SingleMuon/Run2016F-UL2016_MiniAODv2-v2/MINIAOD
+/SingleMuon/Run2016G-UL2016_MiniAODv2-v2/MINIAOD
+/SingleMuon/Run2016H-UL2016_MiniAODv2-v2/MINIAOD
+/SingleElectron/Run2016F-UL2016_MiniAODv2-v2/MINIAOD
+/SingleElectron/Run2016G-UL2016_MiniAODv2-v2/MINIAOD
+/SingleElectron/Run2016H-UL2016_MiniAODv2-v2/MINIAOD
