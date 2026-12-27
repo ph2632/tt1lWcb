@@ -1,6 +1,6 @@
 """Optional skim of A1 (-skim lepton): events without a lepton candidate stop before the slow part, GloParT.
 PRESELECT is appended to the cmsRun configuration. The sums over ALL events stay in the output: the Runs tree
-(genWeight, scale, PDF) and the AllEvents_* histograms that each job adds with this file (python 2 or 3):
+(genWeight, scale, PDF) and the histograms allEvents, allGenWeight and allPSWeight that each job adds with this file (python 2 or 3):
     python A_skim.py <nano.root> <all_events.root>"""
 from __future__ import print_function
 import sys
@@ -61,15 +61,16 @@ def add_sums(nano, all_events):
     tree = fin.Get("Events")
     entries, names = tree.GetEntries(), set(b.GetName() for b in tree.GetListOfBranches())
     fout = ROOT.TFile.Open(nano, "UPDATE")
-    hists = [ROOT.TH1D("AllEvents_count", "events read", 1, 0, 1)]
+    hists = [ROOT.TH1D("allEvents", "events read", 1, 0, 1)]
     hists[0].SetBinContent(1, entries)
-    weight = "genWeight" if "genWeight" in names else "1"
-    if "PSWeight" in names:   # bin i = sum of genWeight * PSWeight[i]
-        hists.append(ROOT.TH1D("AllEvents_genWeight_PSWeight", "sum of genWeight * PSWeight[i]", 50, 0, 50))
-        tree.Draw("Iteration$>>AllEvents_genWeight_PSWeight", "(%s)*PSWeight" % weight, "goff")
+    if "genWeight" in names:   # not in data; bin i of allPSWeight = sum of genWeight * PSWeight[i], as step B reads it
+        hists.append(ROOT.TH1D("allGenWeight", "sum of genWeight", 1, 0, 1))
+        tree.Draw("0.5>>allGenWeight", "genWeight", "goff")
+        hists.append(ROOT.TH1D("allPSWeight", "sum of genWeight * PSWeight[i]", 4, 0, 4))
+        tree.Draw("Iteration$>>allPSWeight", "genWeight*PSWeight", "goff")
     if "Pileup_nTrueInt" in names:
-        hists.append(ROOT.TH1D("AllEvents_genWeight_nTrueInt", "genWeight against Pileup_nTrueInt", 1000, 0, 100))
-        tree.Draw("Pileup_nTrueInt>>AllEvents_genWeight_nTrueInt", weight, "goff")
+        hists.append(ROOT.TH1D("allPileup_nTrueInt", "genWeight against Pileup_nTrueInt", 1000, 0, 100))
+        tree.Draw("Pileup_nTrueInt>>allPileup_nTrueInt", "genWeight", "goff")
     fout.cd()
     for h in hists:
         h.Write("", ROOT.TObject.kOverwrite)

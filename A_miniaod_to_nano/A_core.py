@@ -156,7 +156,7 @@ python - <<'PY'
 import ROOT
 f = ROOT.TFile.Open("nano.root")
 assert f and not f.IsZombie() and not f.TestBit(ROOT.TFile.kRecovered), "bad output file"
-t, read = f.Get("Events"), f.Get("AllEvents_count")
+t, read = f.Get("Events"), f.Get("allEvents")
 print("output: %d events, %d kept, %d branches, %.2f kB/event" % (
     read.GetBinContent(1) if read else t.GetEntries(), t.GetEntries(), t.GetListOfBranches().GetEntries(), f.GetSize() / 1e3 / max(1, t.GetEntries())))
 PY
@@ -237,7 +237,7 @@ def count(path):
     if runs.GetBranch("genEventCount"):
         for entry in runs:
             generated += entry.genEventCount
-    kept, read = f.Get("Events").GetEntries(), f.Get("AllEvents_count")
+    kept, read = f.Get("Events").GetEntries(), f.Get("allEvents")
     return kept, int(read.GetBinContent(1)) if read else kept, generated
 
 def take_out_configuration(files):
@@ -261,7 +261,8 @@ def put_configuration(source, target):
 def merge(piece, final, events):
     stem, total = re.match(r"(.*)_\d+_of_(\d+)\.root$", piece).groups()
     pieces = ["%s_%d_of_%s.root" % (stem, n, total) for n in range(1, int(total) + 1)]
-    if len(pieces) == 1 and split(piece)[0] == split(final)[0]:
+    skim = os.path.exists("skim_core.py")
+    if len(pieces) == 1 and not skim and split(piece)[0] == split(final)[0]:
         replace(piece, final)
         print("merged: %s (1 piece)" % final)
         return
@@ -291,6 +292,15 @@ def merge(piece, final, events):
         found, wanted = count("merged.root"), tuple(map(sum, zip(*parts)))
         if found != wanted or found[1] != events:
             sys.exit("merged file has (events, read, generated) %s, pieces %s, expected %d events" % (found, wanted, events))
+        if skim:   # step B's first cut; the sums of weights stay those of all events
+            sys.path.insert(0, os.getcwd())
+            import skim_core
+            skim_core.skim("merged.root", "skimmed.root", {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"]})
+            left = count("skimmed.root")
+            if left[1:] != found[1:]:
+                sys.exit("skimmed file has (events, read, generated) %s, before %s" % (left, found))
+            print("skim: %d of %d events kept in the final file" % (left[0], events))
+            os.rename("skimmed.root", "merged.root")
         put("merged.root", final)
     except BaseException:
         move(lock, pieces[0])
