@@ -44,7 +44,7 @@ IDS = ["run", "luminosityBlock", "event"]
 def find_reference(ours):
     """Youpeng's Nano made from the same MiniAOD file. Our file name is
     <sample>_<start of the MiniAOD file name>[_<job>_of_<jobs> or _ev<first>-<last>].root"""
-    m = re.match(r"(.+)_([0-9A-F]{8}(?:-[0-9A-F-]{27})?)(?:_ev\d+-\d+|_\d+(?:_of_\d+)?)?(?:_allParT|_37scores)?\.root$", os.path.basename(ours))
+    m = re.match(r"(.+)_([0-9A-F]{8}(?:-[0-9A-F-]{27})?)(?:_ev\d+-\d+|_\d+(?:_of_\d+)?)?(?:_allParT|_37scores)?(?:_allvars)?\.root$", os.path.basename(ours))
     found = []
     for d in glob.glob(REFERENCE + "/*/*/*/*") if m else []:
         primary, processed = d.split("/")[-2:]

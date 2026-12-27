@@ -22,6 +22,8 @@ import termios
 import threading
 import time
 
+from A_variables import SLIM
+
 RELEASE = "CMSSW_10_6_31"
 ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
@@ -31,9 +33,9 @@ SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 D
 SPEED_BATCH = 5.5     # events/s, mean of 77 batch jobs, 26 Dec 2026
 MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
-KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, plus KB_PER_FILE
-KB_PER_FILE = 2800
-BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
+# 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
+NANO = {("slim", "all"): (2.2, 1100, 769), ("slim", "selected"): (1.8, 1100, 490),
+        ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
 WIDTH = 100
 TAILS = 10             # live logs read per refresh of -status
 # Automatic split of a batch run, see split_size().
@@ -124,6 +126,13 @@ print("peak memory: %.0f MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_
 sys.exit(code if code >= 0 else 128 - code)
 ' cmsRun -j fjr.xml "$CFG"
 echo "cmsRun wall time: $(( $(date +%s) - START )) s"
+if [ -n "@TRIM@" ]; then
+    cat > variables.py <<'PY'
+@VARIABLES@
+PY
+    python variables.py nano.root slim.root @TRIM@
+    mv slim.root nano.root
+fi
 python - <<'PY'
 import ROOT
 f = ROOT.TFile.Open("nano.root")
@@ -545,7 +554,7 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     if args.part_scores == "all":
         text = text.replace(head, head + ALL_SCORES)
     with open(cfg, "w") as f:
-        f.write(text + OVERRIDES)
+        f.write(text + OVERRIDES + (SLIM if args.variables == "slim" else ""))
     return cfg
 
 
@@ -602,14 +611,14 @@ def events_used(files, limit):
 def make_tasks(sample, args, pieces, step, skip):
     """List of tasks (input, first event, events, output, final). maxevents = -1 means the whole file.
     There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
-    <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores before
-    .root for -part_scores selected. Those in skip are left out. A batch run makes each in pieces of
+    <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores or
+    _allvars before .root for -part_scores selected or -variables all. Those in skip are left out. A batch run makes each in pieces of
     about step events (0 = one piece, never more than JOBS_PER_FILE or JOBS_PER_COPY),
     <final>_<n>_of_<pieces>.root in the folder pieces, and merges them."""
     tasks = []
     for f, total in events_used(sample["files"], args.events):
         name = "%s_%s%s%s" % (sample["name"], sample["ids"][f["name"]], "" if total == f["events"] else "_ev1-%d" % total,
-                              "" if args.part_scores == "all" else "_37scores")
+                              ("" if args.part_scores == "all" else "_37scores") + ("" if args.variables == "slim" else "_allvars"))
         final = os.path.join(sample["outdir"], name + ".root")
         if final in skip:
             continue
@@ -637,7 +646,7 @@ def other_outputs(tasks, outdir, sample, ids):
     """Nano files already in outdir from the same MiniAOD files but from another split of the events."""
     ours = {os.path.basename(x) for x in finals(tasks)}
     stems = {"%s_%s" % (sample, ids[t["lfn"]]) for t in tasks}
-    ending = re.compile(r"(_ev\d+-\d+|_\d+(_of_\d+)?)?(_37scores)?\.root$")
+    ending = re.compile(r"(_ev\d+-\d+|_\d+(_of_\d+)?)?(_37scores)?(_allvars)?\.root$")
     return sorted(x for x in (os.listdir(outdir) if os.path.isdir(outdir) else [])
                   if x not in ours and ending.sub("", x) in stems)
 
@@ -1074,6 +1083,8 @@ def parse(year, doc):
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % year)
     ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
+    ap.add_argument("-variables", choices=["slim", "all"], default="slim",
+                    help="slim = without what steps B and C do not use, see A_variables.py (default)")
     ap.add_argument("-part_scores", choices=["selected", "all"], default="all",
                     help="store all 316 GloParT v2 scores (default) or the 37 that Youpeng stores")
     ap.add_argument("-events_per_job", type=int, metavar="N",
@@ -1103,8 +1114,10 @@ def main(year, doc=None):
     close_runs(args)
     steps = Steps()
 
-    if not os.path.isdir(os.path.join(args.cmssw, "src/PhysicsTools/NanoTuples")):
-        sys.exit("\nNanoTuples is not built in %s" % args.cmssw)
+    for part in ("src", "python"):   # EOS has shown an empty python folder on one lxplus node for a while
+        if not glob.glob(os.path.join(args.cmssw, part, "PhysicsTools/NanoTuples/*")):
+            sys.exit("\nNanoTuples is not built in %s, or EOS does not show it on this node now:\n"
+                     "%s/PhysicsTools/NanoTuples is empty. Try another lxplus node." % (args.cmssw, part))
     hours = check_proxy(args.proxy)
     os.environ["X509_USER_PROXY"] = args.proxy
     print(banner("Grid proxy OK, valid for %.0f h" % hours), flush=True)
@@ -1150,7 +1163,7 @@ def main(year, doc=None):
     scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
 
     def output_gb(p):
-        return (KB_PER_EVENT[args.part_scores] * sum(t["events"] for t in p) + KB_PER_FILE * len(finals(p))) / 1e6
+        return (NANO[args.variables, args.part_scores][0] * sum(t["events"] for t in p) + NANO[args.variables, args.part_scores][1] * len(finals(p))) / 1e6
 
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
@@ -1212,7 +1225,7 @@ def main(year, doc=None):
     rows += [("Read through", REDIRECTOR if not local_copies else "%d of %d files from their copy in %s%s" % (
                  local_copies, len(outputs), os.path.join(args.outbase, "miniaod/"),
                  "" if local_copies == len(outputs) else ", others by " + REDIRECTOR)),
-             ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores))]
+             ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % NANO[args.variables, args.part_scores][2], scores))]
     gb = output_gb(tasks)
     space = None
     if args.where != "grid":
@@ -1265,9 +1278,13 @@ def main(year, doc=None):
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     output_rows = [("Output folder", outdir + "/")]
     worker = os.path.join(workdir, "worker.sh")
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "A_variables.py")) as f:
+        variables = f.read()
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
-                .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip()))
+                .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
+                .replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
+                .replace("@VARIABLES@", variables.strip()))
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
