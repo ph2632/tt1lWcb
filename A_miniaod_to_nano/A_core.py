@@ -1081,13 +1081,13 @@ config.Site.storageSite = '%s'
         print("Add config.Data.lumiMask (golden JSON) before submitting data.")
 
 
-def lxplus_warning(events):
+def lxplus_warning(events, limit=LXPLUS_EVENTS):
     """Text for a run of this many events in the terminal, None if all is fine: lxplus is shared, so
     large runs, or any run on a busy node, belong on batch. Only a warning; other machines are not checked."""
     if not os.uname().nodename.startswith("lxplus"):
         return None
     load, cores = os.getloadavg()[1], os.cpu_count()
-    reasons = ["%d events are many for lxplus (more than %d)" % (events, LXPLUS_EVENTS)] if events > LXPLUS_EVENTS else []
+    reasons = ["%d events are many for lxplus (more than %d)" % (events, limit)] if events > limit else []
     if load > LXPLUS_LOAD * cores:
         reasons.append("this node is busy (load %.0f on %d cores)" % (load, cores))
     return "%s: better on batch (-where batch)" % " and ".join(reasons) if reasons else None
