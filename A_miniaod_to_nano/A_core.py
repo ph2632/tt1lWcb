@@ -265,17 +265,21 @@ def take_out_configuration(files):
     import ROOT
     for name in files:
         f = ROOT.TFile.Open(name, "UPDATE")
-        f.Delete("ParameterSets;*")
+        for item in ("ParameterSets", "tag", "untagged"):   # the release label has either name; haddnano.py stops if they mix
+            f.Delete(item + ";*")
         f.Close()
 
 def put_configuration(source, target):
     import ROOT
     fin = ROOT.TFile.Open(source)
-    tree = fin.Get("ParameterSets")
+    tree, label = fin.Get("ParameterSets"), fin.Get("untagged") or fin.Get("tag")
+    fout = ROOT.TFile.Open(target, "UPDATE")
     if tree:
-        fout = ROOT.TFile.Open(target, "UPDATE")
         tree.CloneTree(-1, "fast").Write()
-        fout.Close()
+    if label:
+        label.Write("untagged")
+    fout.Close()
+    del tree, label   # before their file is closed
     fin.Close()
 
 def merge(piece, final, events):
