@@ -22,7 +22,7 @@ MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MAX_EVENTS = 300000     # per job, about 4 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
-FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
+FULL = 0.26             # s per fully processed event: the first CRAB test, 20,350 ttW events in 7 jobs, 27 Dec 2026
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
 SITES = {"cern": "T3_CH_CERNBOX", "cms": "T2_CH_CERN"}
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
@@ -295,7 +295,7 @@ def show_status(runs, args):
     """One line per sample. A sample is complete when all jobs finished and CRAB read all its events."""
     for workdir, info in runs:
         print(core.banner("CRAB   %s   %s" % (info["year"], os.path.basename(workdir))))
-        lines = ["%-40s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "done", "failed")]
+        lines = ["%-40s %6s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "copy", "done", "failed")]
         for p in info["plans"]:
             if p.get("complete") or not p.get("task"):
                 lines.append("%-40s %s" % (p["name"][:40], "complete, %d events" % p["complete"] if p.get("complete") else "not submitted"))
@@ -308,8 +308,9 @@ def show_status(runs, args):
                 status = re.search(r"Status on the (?:CRAB server|scheduler):\s*(.+)", text)
                 lines.append("%-40s %s" % (p["name"][:40], status.group(1) if status else "no answer from CRAB"))
                 continue
-            done, failed, running = jobs.get("finished", 0), jobs.get("failed", 0), jobs.get("running", 0) + jobs.get("transferring", 0)
-            line = "%-40s %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running, running, done, failed)
+            done, failed, running, copying = [jobs.get(x, 0) for x in ("finished", "failed", "running", "transferring")]
+            line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
+                                                      running, copying, done, failed)
             if done == total:
                 report = in_cmssw(args, ["%s report -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                 read = re.search(r"(\d+) events have been read", report)
