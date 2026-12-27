@@ -44,6 +44,7 @@ if [ -f all_events.root ]; then   # it stays: CRAB looks for every file named in
     python A_skim.py nano.root all_events.root || fail 80002 "A_skim.py failed"
 fi
 export A1_DATASET=@PRIMARY@
+export A1_YEAR=@YEAR@
 python grid_report.py finish nano.root @OUTPUT@ || fail 80003 "the Nano file is not complete"
 echo "job wall time $(( $(date +%s) - START )) s"
 """
@@ -92,7 +93,7 @@ def finish(nano, output):
     if os.path.exists("skim_core.py") and found[0]:   # without any event the file is empty already
         sys.path.insert(0, os.getcwd())
         import skim_core
-        skim_core.skim(nano, output, {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"]})
+        skim_core.skim(nano, output, {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"], "year": os.environ["A1_YEAR"]})
         left = count(output)
         if left[1:] != found[1:]:
             sys.exit("after the skim (kept, read, generated) = %s, before %s" % (left, found))
@@ -209,7 +210,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
                     "\nprocess.MessageLogger.cerr.FwkReport.reportEvery = 1000\n")
         with open(script, "w") as f:
             f.write(JOB.replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
-                    .replace("@PRIMARY@", p["primary"]).replace("@OUTPUT@", p["name"] + ".root"))
+                    .replace("@PRIMARY@", p["primary"]).replace("@YEAR@", year).replace("@OUTPUT@", p["name"] + ".root"))
         os.chmod(script, 0o755)
         p["request"] = "%s_%s_%s" % (year, p["name"][:70], stamp)
         limit = "config.Data.totalUnits = %d\n" % p["events"] if p["events"] < p["whole"] else ""

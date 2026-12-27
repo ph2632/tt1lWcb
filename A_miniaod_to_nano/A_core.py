@@ -135,6 +135,7 @@ cat > pieces.py <<'PY'
 @PIECES@
 PY
 @FINAL_SKIM@
+export A1_YEAR=@YEAR@
 export A1_DATASET=$(echo "$INPUT" | sed 's#.*/store/[^/]*/[^/]*/\([^/]*\)/.*#\1#')   # primary dataset
 if [ -n "$FINAL" ] && python pieces.py have "$OUTPUT"; then
     python pieces.py merge "$OUTPUT" "$FINAL" "$FINALEVENTS"   # made by an earlier try of this job
@@ -319,7 +320,8 @@ def merge(piece, final, events):
         if skim and found[0]:   # not if no event has a lepton: the file is empty already. Step B's first cut; the sums of weights stay those of all events
             sys.path.insert(0, os.getcwd())
             import skim_core
-            skim_core.skim("merged.root", "skimmed.root", {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"]})
+            skim_core.skim("merged.root", "skimmed.root", {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"],
+                                                              "year": os.environ["A1_YEAR"]})
             left = count("skimmed.root")
             if left[1:] != found[1:]:
                 sys.exit("skimmed file has (events, read, generated) %s, before %s" % (left, found))
@@ -1706,7 +1708,7 @@ def main(year=None, doc=None):
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
                 .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
                 .replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
-                .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()).replace("@FINAL_SKIM@\n", final_skim))
+                .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()).replace("@FINAL_SKIM@\n", final_skim).replace("@YEAR@", year))
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
