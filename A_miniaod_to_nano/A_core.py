@@ -28,6 +28,8 @@ RELEASE = "CMSSW_10_6_31"
 ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
+LXPLUS_EVENTS = 2000   # interactive runs with more events get a warning, see lxplus_warning()
+LXPLUS_LOAD = 0.8      # and all of them if the load per core of the node is higher than this
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
 SPEED_BATCH = 5.5     # events/s, mean of 77 batch jobs, 26 Dec 2026
@@ -1092,6 +1094,18 @@ config.Site.storageSite = '%s'
         print("Add config.Data.lumiMask (golden JSON) before submitting data.")
 
 
+def lxplus_warning(events):
+    """Text for a run of this many events in the terminal, None if all is fine: lxplus is shared, so
+    large runs, or any run on a busy node, belong on batch. Only a warning; other machines are not checked."""
+    if not os.uname().nodename.startswith("lxplus"):
+        return None
+    load, cores = os.getloadavg()[1], os.cpu_count()
+    reasons = ["%d events are many for lxplus (more than %d)" % (events, LXPLUS_EVENTS)] if events > LXPLUS_EVENTS else []
+    if load > LXPLUS_LOAD * cores:
+        reasons.append("this node is busy (load %.0f on %d cores)" % (load, cores))
+    return "%s: better on batch (-where batch)" % " and ".join(reasons) if reasons else None
+
+
 def check_proxy(path):
     p = subprocess.run(["voms-proxy-info", "-file", path, "-timeleft"], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True)
@@ -1290,6 +1304,9 @@ def main(year=None, doc=None):
         if len(block) < len(missing):
             rows.append(("Block", "%d of %d missing files now, at most %.0f GB; the same command makes the next ones" % (
                 len(block), len(missing), args.block)))
+    busy_node = lxplus_warning(total) if args.where == "local" else None
+    if busy_node:
+        rows.append(("Warning", busy_node))
     if hours < 24 or args.where == "batch" and hours < minutes / 20:   # three times the expected length
         rows.append(("Warning", "the grid proxy ends in %.0f h: renew it first, jobs that start later would fail" % hours))
     if exist:
