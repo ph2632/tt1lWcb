@@ -2,8 +2,8 @@
 
 A1_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
 One "task" is one MiniAOD file, or a block of events of it. The same worker script runs a
-task on lxplus (-where local) or on HTCondor (-where batch). -where grid writes a CRAB
-configuration that uses the same cmsRun configuration.
+task on lxplus (-where local) or on HTCondor (-where batch). -where grid makes one CRAB
+task per sample from the same cmsRun configuration, see A_grid.py.
 """
 import argparse
 import collections
@@ -1320,31 +1320,6 @@ def open_batch_runs(args):
     return show or runs[-1:]
 
 
-def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
-    path = os.path.join(workdir, "crab_%s.py" % year)
-    name = dataset.split("/")[1][:60] + "_" + os.path.basename(workdir)
-    with open(path, "w") as f:
-        f.write("""from CRABClient.UserUtilities import config
-config = config()
-config.General.requestName = '%s'
-config.General.workArea = 'crab_projects'
-config.JobType.pluginName = 'Analysis'
-config.JobType.psetName = '%s'
-config.JobType.sendExternalFolder = True   # the patched onnxruntime libraries
-config.JobType.maxMemoryMB = 4000
-config.Data.inputDataset = '%s'
-config.Data.splitting = 'EventAwareLumiBased'
-config.Data.unitsPerJob = %d
-config.Data.publication = False
-config.Data.outLFNDirBase = '/store/user/%s/tt1lWcb_Nano/%s'
-config.Site.storageSite = '%s'
-""" % (name[:100], cfg, dataset, args.events_per_job or 15000, getpass.getuser(), os.path.join(args.tag, year), args.crab_site))
-    steps.done()
-    print("NOTHING SUBMITTED. CRAB configuration: %s" % path)
-    if is_data:
-        print("Add config.Data.lumiMask (golden JSON) before submitting data.")
-
-
 def lxplus_warning(events, limit=LXPLUS_EVENTS):
     """Text for a run of this many events in the terminal, None if all is fine: lxplus is shared, so
     large runs, or any run on a busy node, belong on batch. Only a warning; other machines are not checked."""
@@ -1377,7 +1352,7 @@ def parse(year, doc):
     ap.add_argument("-events", type=int, metavar="N", help="number of events of each sample (default: all)")
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
-    ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
+    ap.add_argument("-submit", action="store_true", help="batch and grid: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
@@ -1410,7 +1385,7 @@ def parse(year, doc):
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
-    ap.add_argument("-crab_site", default="T3_CH_CERNBOX")
+    ap.add_argument("-lumi_mask", metavar="JSON", help="grid, data: golden JSON, file or URL")
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
@@ -1424,12 +1399,12 @@ def parse(year, doc):
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
     if args.skim is None:
-        args.skim = "stepB" if args.where == "batch" and os.path.exists(os.path.join(os.path.dirname(
+        args.skim = "stepB" if args.where != "local" and os.path.exists(os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "B1_branches_%s.txt" % (year or args.year))) else "none"
-    if args.skim == "stepB" and args.where != "batch":
-        ap.error("-skim stepB works only with -where batch: the cut is made when the pieces are joined")
-    if args.store == "ihep" and args.where != "batch":
-        ap.error("-store ihep works only with -where batch")
+    if args.skim == "stepB" and args.where == "local":
+        ap.error("-skim stepB works only with -where batch or grid")
+    if args.store == "ihep" and args.where == "local":
+        ap.error("-store ihep works only with -where batch or grid")
     if args.block is None:
         args.block = 1000 if args.store == "ihep" else 200
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
@@ -1442,7 +1417,13 @@ def main(year=None, doc=None):
     year = args.year
     os.environ["X509_USER_PROXY"] = args.proxy
     if args.status:
-        return show_status(open_batch_runs(args), args.watch)
+        import A_grid
+        grid = A_grid.open_runs(args)
+        if grid:
+            A_grid.show_status(grid, args)
+        if not grid or glob.glob(os.path.join(args.workdir, "*_batch_*")):
+            show_status(open_batch_runs(args), args.watch)
+        return
     close_runs(args)
     steps = Steps()
 
@@ -1460,8 +1441,9 @@ def main(year=None, doc=None):
         sys.exit("\nData and MC need different configurations: run them separately")
     if len({(x["outdir"], x["name"]) for x in samples}) < len(samples):
         sys.exit("\nTwo of the samples would get the same output names")
-    if args.where == "grid" and len(samples) > 1:
-        sys.exit("\nThe grid takes one sample at a time: choose it with -sample")
+    if args.where == "grid":   # CRAB splits and tracks the jobs itself
+        import A_grid
+        return A_grid.run(samples, is_data, year, args, steps)
 
     run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
     pieces = os.path.join(args.tmp, "pieces", run_name)
@@ -1469,7 +1451,7 @@ def main(year=None, doc=None):
     outputs = [t["final"] for p in planned for t in p]
     # a file that exists or is being made at CERN is not made again at IHEP, and the other way round for the queue
     at_cern = {x: x.replace(IHEP % getpass.getuser(), args.outbase) for x in outputs}
-    exist, busy = set(sizes(outputs)) if args.where != "grid" else set(), set()
+    exist, busy = set(sizes(outputs)), set()
     if args.store == "ihep":
         exist |= {x for x in outputs if os.path.exists(at_cern[x])}
     together, free, step, coming = 1, None, 0, 0
@@ -1516,20 +1498,17 @@ def main(year=None, doc=None):
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
         eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
-    elif args.where == "batch":
+    else:
         minutes = batch_minutes(total, len(tasks), longest, together)
         eta = "%s from submission to the last job, if %d run at once" % (
             "%.0f min" % minutes if minutes < 120 else "%.0f h" % (minutes / 60), min(len(tasks), together))
-    else:
-        eta = "%.0f hours of CPU in total" % (total / SPEED_BATCH / 3600)
     whole = sum(f["events"] for x in samples for f in x["every"])
     percent = 100.0 * total / whole
     share = "%d of %s events (%s%%)" % (
         total, events_text(whole), "%.0f" % percent if percent >= 10 else "%.2g" % percent)
     others = []
-    if args.where != "grid":
-        for x, p in zip(samples, planned):
-            others += other_outputs(p, x["outdir"], x["name"], x["ids"])
+    for x, p in zip(samples, planned):
+        others += other_outputs(p, x["outdir"], x["name"], x["ids"])
 
     print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
     first = samples[0]
@@ -1567,16 +1546,14 @@ def main(year=None, doc=None):
         rows.append(("Skim", {"none": "none, all events are kept", "lepton": "only events with a loose lepton",
                               "stepB": "loose lepton before GloParT, then the cuts of step B (skim_core.py)"}[args.skim]))
     gb = output_gb(tasks)
-    space = None
-    if args.where != "grid":
-        size = "%.0f MB" % (1e3 * gb) if gb < 1 else "%.1f GB" % gb
-        space = free_space(args.outbase)
-        if space is not None:
-            size += "; %.0f GB free on EOS%s" % (space, ", used only for the pieces" if args.store == "ihep" else "")
-        name = os.path.basename(outputs[0]) if len(outputs) == 1 else (
-            first["name"] if len(samples) == 1 else "<sample>") + "_<id>.root"
-        rows.append(("Output", ["%s/%s" % (outdir, name),
-                                "%s, about %s" % ("1 file" if len(outputs) == 1 else "%d files, one per MiniAOD file" % len(outputs), size)]))
+    size = "%.0f MB" % (1e3 * gb) if gb < 1 else "%.1f GB" % gb
+    space = free_space(args.outbase)
+    if space is not None:
+        size += "; %.0f GB free on EOS%s" % (space, ", used only for the pieces" if args.store == "ihep" else "")
+    name = os.path.basename(outputs[0]) if len(outputs) == 1 else (
+        first["name"] if len(samples) == 1 else "<sample>") + "_<id>.root"
+    rows.append(("Output", ["%s/%s" % (outdir, name),
+                            "%s, about %s" % ("1 file" if len(outputs) == 1 else "%d files, one per MiniAOD file" % len(outputs), size)]))
     if args.where == "batch":
         rows.append(("Jobs", "%d job%s, %s%d events each%s" % (
             len(tasks), "" if len(tasks) == 1 else "s", "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
@@ -1624,10 +1601,6 @@ def main(year=None, doc=None):
                    "together": together, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
-    if args.where == "grid":
-        steps.begin("Write the CRAB configuration")
-        write_crab(first["dataset"], is_data, cfg, args, workdir, year, steps)
-        return
     if not args.tag and args.store == "cern":
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     worker = os.path.join(workdir, "worker.sh")
