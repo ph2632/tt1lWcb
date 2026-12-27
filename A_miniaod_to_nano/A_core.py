@@ -1412,7 +1412,7 @@ def parse(year, doc):
     ap.add_argument("-skim", choices=["none", "lepton", "stepB"],
                     help="stepB = batch: keep only events that can be used in step B (cuts in skim_core.py), and only its variables; "
                          "lepton = only the loose lepton cut before GloParT (A_skim.py); none = all events. The sums of weights "
-                         "are always those of all events. Default: stepB on batch if B1_branches_<year>.txt exists, else none")
+                         "are always those of all events. Default: stepB on batch and grid, none for local")
     ap.add_argument("-data", action="store_true", help="the data in A1_samples_<year>_data.txt instead of the MC samples")
     ap.add_argument("-store", choices=["cms", "cern", "ihep"], default="cms",
                     help="where the Nano files go: cms = /eos/cms/store/user/<you> (default), cern = /eos/user, ihep = IHEP (batch only)")
@@ -1448,10 +1448,12 @@ def parse(year, doc):
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
     if args.skim is None:
-        args.skim = "stepB" if args.where != "local" and os.path.exists(os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "B1_branches_%s.txt" % (year or args.year))) else "none"
+        args.skim = "none" if args.where == "local" else "stepB"
     if args.skim == "stepB" and args.where == "local":
         ap.error("-skim stepB works only with -where batch or grid")
+    if args.skim == "stepB" and not os.path.exists(os.path.join(here, "B1_branches_%s.txt" % year)):
+        sys.exit("\nSTOPPED: the skim is not ready for %s (no B1_branches_%s.txt), and all its Nano would not fit on EOS.\n"
+                 "To keep all events on purpose: add  -skim none" % (year, year))
     if args.store == "ihep" and args.where != "batch":
         ap.error("-store ihep works only with -where batch")
     if args.block is None:
