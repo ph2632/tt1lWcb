@@ -788,7 +788,9 @@ def site_limit(site):
 
 def raise_limits(runs):
     """The number of jobs at once is chosen when a run is submitted. When other runs have ended since then, give
-    their places at the sites to the runs [(folder, log, tasks)] that still wait, the oldest first. Returns lines."""
+    their places at the sites to the runs [(folder, log, tasks)] that still wait, first to the one with the most jobs
+    left per running one. A site may go 15% over its limit, and one with < 5% of the jobs is not counted, or a
+    single busy site would hold back a whole run. Returns lines."""
     waiting, room = [], {}
     for workdir, log, tasks in runs:
         cluster = os.path.basename(log)[:-len(".log")]
@@ -803,12 +805,12 @@ def raise_limits(runs):
         now = int(p.stdout) if p.stdout.strip().isdigit() else len(left)
         share = {site: n / float(len(left)) for site, n in collections.Counter(t["site"] for t in left).items()}
         for site, part in share.items():
-            room[site] = room.get(site, site_limit(site)) - part * min(now, len(left))
+            room[site] = room.get(site, 1.15 * site_limit(site)) - part * min(now, len(left))
         if now < len(left):
             waiting.append((cluster, now, len(left), share))
     lines, free = [], MAX_TOGETHER - sum(min(now, left) for _, now, left, _ in waiting)
-    for cluster, now, left, share in waiting:
-        more = int(min([left - now, free] + [room[site] / part for site, part in share.items()]))
+    for cluster, now, left, share in sorted(waiting, key=lambda w: -w[2] / float(max(w[1], 1))):
+        more = int(min([left - now, free] + [room[site] / part for site, part in share.items() if part >= 0.05]))
         if more < 0.1 * now:
             continue
         p = subprocess.run(["condor_qedit", cluster, "JobMaterializeLimit", str(now + more)], stdout=subprocess.DEVNULL,
