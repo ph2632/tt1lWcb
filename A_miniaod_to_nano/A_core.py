@@ -1047,18 +1047,18 @@ def batch_priority():
     does not answer from lxplus; the collector has the same numbers."""
     try:
         p = subprocess.run(["condor_status", "-any", "-constraint", 'MyType=="Accounting" && IsAccountingGroup==false',
-                            "-af", "Name", "Priority", "PriorityFactor", "WeightedResourcesUsed", "Ceiling"],
+                            "-af", "Name", "Priority", "PriorityFactor", "WeightedResourcesUsed", "Ceiling", "NegotiatorName"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20)
         users = []
         for line in p.stdout.splitlines():
             x = line.split()
-            if len(x) == 5 and "undefined" not in x:
+            if len(x) == 6 and "undefined" not in x:
                 group, _, user = x[0].split("@")[0].rpartition(".")
-                users.append((group, user, float(x[1]) / float(x[2]), float(x[3]), float(x[4])))
-        group, _, mine, cores, ceiling = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
+                users.append((group, user, float(x[1]) / float(x[2]), float(x[3]), float(x[4]), x[5]))
+        group, _, mine, cores, ceiling, scheduler = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
     except (OSError, ValueError, ZeroDivisionError, subprocess.TimeoutExpired):
         return []
-    others = [u[2] for u in users if u[0] == group and u[1] != getpass.getuser() and u[3] > 0]
+    others = [u[2] for u in users if (u[0], u[5]) == (group, scheduler) and u[1] != getpass.getuser() and u[3] > 0]
     text = "%.0f (lower is better), rank %d of %d users running in %s" % (
         mine, 1 + sum(x < mine for x in others), 1 + len(others), group)
     return table_lines([("Batch priority", text + ("; limited to %.0f cores" % ceiling if ceiling >= 0 else ""))])

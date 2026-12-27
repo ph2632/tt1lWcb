@@ -1,8 +1,6 @@
-diff --git a/A_miniaod_to_nano/A_core.py b/A_miniaod_to_nano/A_core.py
-index 70030c8..005ca8f 100644
---- a/A_miniaod_to_nano/A_core.py
-+++ b/A_miniaod_to_nano/A_core.py
-@@ -987,7 +987,7 @@ def job_states(log, njobs):
+--- /tmp/o.py	2026-12-27 16:04:18.513759204 +0000
++++ /tmp/inst/A_core.py	2026-12-27 16:04:18.149107898 +0000
+@@ -863,7 +863,7 @@
      """State of each job from the HTCondor event log."""
      names = {"000": "IDLE", "001": "RUNNING", "004": "IDLE", "005": "ENDED", "007": "IDLE", "009": "REMOVED",
               "010": "SUSPENDED", "011": "RUNNING", "012": "HELD", "013": "IDLE"}
@@ -11,7 +9,7 @@ index 70030c8..005ca8f 100644
      if not os.path.exists(log):
          return jobs
      job = None
-@@ -997,6 +997,8 @@ def job_states(log, njobs):
+@@ -873,6 +873,8 @@
              if m:
                  job = jobs[int(m.group(2))] if m.group(1) in names else None
                  if job is not None:
@@ -20,7 +18,7 @@ index 70030c8..005ca8f 100644
                      job.update(state=names[m.group(1)], since=log_time(m.group(3)), detail="")
                      if m.group(1) == "001":
                          job["start"] = job["since"]
-@@ -1029,6 +1031,39 @@ def ask_condor(cluster, jobs):
+@@ -905,6 +907,39 @@
      return p.returncode == 0
  
  
@@ -40,18 +38,18 @@ index 70030c8..005ca8f 100644
 +    does not answer from lxplus; the collector has the same numbers."""
 +    try:
 +        p = subprocess.run(["condor_status", "-any", "-constraint", 'MyType=="Accounting" && IsAccountingGroup==false',
-+                            "-af", "Name", "Priority", "PriorityFactor", "WeightedResourcesUsed", "Ceiling"],
++                            "-af", "Name", "Priority", "PriorityFactor", "WeightedResourcesUsed", "Ceiling", "NegotiatorName"],
 +                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20)
 +        users = []
 +        for line in p.stdout.splitlines():
 +            x = line.split()
-+            if len(x) == 5 and "undefined" not in x:
++            if len(x) == 6 and "undefined" not in x:
 +                group, _, user = x[0].split("@")[0].rpartition(".")
-+                users.append((group, user, float(x[1]) / float(x[2]), float(x[3]), float(x[4])))
-+        group, _, mine, cores, ceiling = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
++                users.append((group, user, float(x[1]) / float(x[2]), float(x[3]), float(x[4]), x[5]))
++        group, _, mine, cores, ceiling, scheduler = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
 +    except (OSError, ValueError, ZeroDivisionError, subprocess.TimeoutExpired):
 +        return []
-+    others = [u[2] for u in users if u[0] == group and u[1] != getpass.getuser() and u[3] > 0]
++    others = [u[2] for u in users if (u[0], u[5]) == (group, scheduler) and u[1] != getpass.getuser() and u[3] > 0]
 +    text = "%.0f (lower is better), rank %d of %d users running in %s" % (
 +        mine, 1 + sum(x < mine for x in others), 1 + len(others), group)
 +    return table_lines([("Batch priority", text + ("; limited to %.0f cores" % ceiling if ceiling >= 0 else ""))])
@@ -60,7 +58,7 @@ index 70030c8..005ca8f 100644
  def running_events(cluster, number):
      """Events that a running job has processed, from the end of its live log on the batch node."""
      try:
-@@ -1095,6 +1130,7 @@ def status_lines(workdir, log, tasks):
+@@ -971,6 +1006,7 @@
      top += table_lines([
          (k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
          for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]])
@@ -68,7 +66,7 @@ index 70030c8..005ca8f 100644
      lines = []
      for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
          mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
-@@ -1145,9 +1181,11 @@ def status_lines(workdir, log, tasks):
+@@ -1021,9 +1057,11 @@
  def show_status(runs, every):
      """Print the state of the jobs of these runs [(folder, log, tasks)]; on a terminal, refresh it
      in place until all jobs have ended. Then merge what the jobs left unmerged."""
