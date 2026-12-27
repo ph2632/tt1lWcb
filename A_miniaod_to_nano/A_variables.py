@@ -3,7 +3,7 @@ SLIM leaves out, inside cmsRun, what steps B and C do not need; A1 appends it to
 The lists below are the HLT_ paths to keep; each job runs this file on its output (python 2 or 3):
     python A_variables.py <in.root> <out.root> <2016|2017|2018> <mc|data>"""
 from __future__ import print_function
-import array, sys
+import array, shutil, sys
 
 # read by step B (tthTreeProducer.py), all channels
 READ = {
@@ -93,6 +93,10 @@ def trim_hlt(infile, outfile, year, is_data):
     if not fin or fin.IsZombie() or fin.TestBit(ROOT.TFile.kRecovered):
         sys.exit("bad file %s" % infile)
     events = fin.Get("Events")
+    if not events.GetEntries():   # no event passed the skim: the tree has no variables
+        fin.Close()
+        shutil.copy(infile, outfile)
+        return
     have = set(b.GetName() for b in events.GetListOfBranches())
     lost = [p for p in must if p not in have]
     if lost:

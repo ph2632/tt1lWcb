@@ -1,0 +1,85 @@
+"""Optional skim of A1 (-skim lepton): events without a lepton candidate stop before the slow part, GloParT.
+PRESELECT is appended to the cmsRun configuration. The sums over ALL events stay in the output: the Runs tree
+(genWeight, scale, PDF) and the AllEvents_* histograms that each job adds with this file (python 2 or 3):
+    python A_skim.py <nano.root> <all_events.root>"""
+from __future__ import print_function
+import sys
+
+# Loose on purpose: every lepton that step B can select passes. Step B applies the real cuts.
+MUON = "pt > 18 && abs(eta) < 2.5 && isLooseMuon"
+ELECTRON = "pt > 20 && abs(eta) < 2.6 && electronID('mvaEleID-Fall17-iso-V2-wpLoose')"
+# these samples keep all events: the tW overlap needs their fully hadronic part
+NO_SKIM = "/ST_tW_(top|antitop)_5f_inclusiveDecays_"
+
+PRESELECT = r"""
+# ---- lepton candidate required before GloParT; weights of all events in a second small file -----
+def _preselect(process):
+    import re
+    if re.search(%(no_skim)r, _os.environ.get('A1_INPUT', '')):
+        muon = electron = 'pt > -1'
+        minimum = 0
+    else:
+        muon, electron, minimum = %(muon)r, %(electron)r, 1
+    process.a1Muons = cms.EDFilter('PATMuonSelector', src=cms.InputTag('slimmedMuons'), cut=cms.string(muon))
+    process.a1Electrons = cms.EDFilter('PATElectronSelector', src=cms.InputTag('slimmedElectrons'), cut=cms.string(electron))
+    process.a1Leptons = cms.EDProducer('CandViewMerger', src=cms.VInputTag('a1Muons', 'a1Electrons'))
+    process.a1HasLepton = cms.EDFilter('CandViewCountFilter', src=cms.InputTag('a1Leptons'), minNumber=cms.uint32(minimum))
+    process.a1Selection = cms.Sequence(process.a1Muons + process.a1Electrons + process.a1Leptons + process.a1HasLepton)
+    process.nanoAOD_step.insert(0, process.a1Selection)
+    outputs = list(process.outputModules_().values())
+    assert len(outputs) == 1, 'one Nano output module expected'
+    outputs[0].SelectEvents = cms.untracked.PSet(SelectEvents=cms.vstring('nanoAOD_step'))
+    # all events: the modules that count the generator weights, and the pileup
+    tables = [getattr(process, x) for x in ('genWeightsTable', 'puTable') if hasattr(process, x)]
+    tables = [x for x in tables if x.label() in process.nanoAOD_step.moduleNames()]
+    process.a1AllEvents = cms.OutputModule('NanoAODOutputModule',
+        fileName=cms.untracked.string('file:all_events.root'),
+        outputCommands=cms.untracked.vstring('drop *', 'keep nanoaodFlatTable_genWeightsTable__*',
+            'keep nanoaodFlatTable_genWeightsTable_PS_*', 'keep nanoaodFlatTable_puTable_*_*'))
+    process.a1AllEvents_step = cms.EndPath(process.a1AllEvents)
+    steps = [process.a1AllEvents_step]
+    if tables:
+        process.a1Weights_step = cms.Path(sum(tables[1:], tables[0]))
+        steps.insert(0, process.a1Weights_step)
+    if process.schedule is not None:
+        process.schedule.insert(0, steps[0])
+        if len(steps) > 1:
+            process.schedule.append(steps[1])
+    return process
+
+process = _preselect(process)
+""" % {"no_skim": NO_SKIM, "muon": MUON, "electron": ELECTRON}
+
+
+def add_sums(nano, all_events):
+    """Add the sums over all events that the Runs tree does not have to the Nano file, as histograms."""
+    import ROOT
+    ROOT.gROOT.SetBatch(True)
+    fin = ROOT.TFile.Open(all_events)
+    if not fin or fin.IsZombie() or fin.TestBit(ROOT.TFile.kRecovered):
+        sys.exit("bad file %s" % all_events)
+    tree = fin.Get("Events")
+    entries, names = tree.GetEntries(), set(b.GetName() for b in tree.GetListOfBranches())
+    fout = ROOT.TFile.Open(nano, "UPDATE")
+    hists = [ROOT.TH1D("AllEvents_count", "events read", 1, 0, 1)]
+    hists[0].SetBinContent(1, entries)
+    weight = "genWeight" if "genWeight" in names else "1"
+    if "PSWeight" in names:   # bin i = sum of genWeight * PSWeight[i]
+        hists.append(ROOT.TH1D("AllEvents_genWeight_PSWeight", "sum of genWeight * PSWeight[i]", 50, 0, 50))
+        tree.Draw("Iteration$>>AllEvents_genWeight_PSWeight", "(%s)*PSWeight" % weight, "goff")
+    if "Pileup_nTrueInt" in names:
+        hists.append(ROOT.TH1D("AllEvents_genWeight_nTrueInt", "genWeight against Pileup_nTrueInt", 1000, 0, 100))
+        tree.Draw("Pileup_nTrueInt>>AllEvents_genWeight_nTrueInt", weight, "goff")
+    fout.cd()
+    for h in hists:
+        h.Write("", ROOT.TObject.kOverwrite)
+    kept = fout.Get("Events").GetEntries()
+    print("skim: %d of %d events kept, %.2f%%" % (kept, entries, 100.0 * kept / max(1, entries)))
+    fout.Close()
+    fin.Close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    add_sums(sys.argv[1], sys.argv[2])

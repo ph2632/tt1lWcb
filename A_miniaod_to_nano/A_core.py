@@ -23,6 +23,7 @@ import termios
 import threading
 import time
 
+from A_skim import PRESELECT
 from A_variables import SLIM
 
 RELEASE = "CMSSW_10_6_31"
@@ -145,13 +146,19 @@ PY
     python variables.py nano.root slim.root @TRIM@
     mv slim.root nano.root
 fi
+if [ -f all_events.root ]; then
+    cat > skim.py <<'PY'
+@SKIM@
+PY
+    python skim.py nano.root all_events.root
+fi
 python - <<'PY'
 import ROOT
 f = ROOT.TFile.Open("nano.root")
 assert f and not f.IsZombie() and not f.TestBit(ROOT.TFile.kRecovered), "bad output file"
-t = f.Get("Events")
-print("output: %d events, %d branches, %.2f kB/event" % (
-    t.GetEntries(), t.GetListOfBranches().GetEntries(), f.GetSize() / 1e3 / max(1, t.GetEntries())))
+t, read = f.Get("Events"), f.Get("AllEvents_count")
+print("output: %d events, %d kept, %d branches, %.2f kB/event" % (
+    read.GetBinContent(1) if read else t.GetEntries(), t.GetEntries(), t.GetListOfBranches().GetEntries(), f.GetSize() / 1e3 / max(1, t.GetEntries())))
 PY
 python pieces.py put nano.root "$OUTPUT"
 echo "written: $OUTPUT"
@@ -221,7 +228,7 @@ def replace(a, b):
             sys.exit("cannot rename %s to %s" % (a, b))
 
 def count(path):
-    # events in the file, and generated events in its Runs tree (0 for data)
+    # events in the file, events read (more, if A1 skims), and generated events in its Runs tree (0 for data)
     import ROOT
     f = ROOT.TFile.Open(path)
     if not f or f.IsZombie() or f.TestBit(ROOT.TFile.kRecovered):
@@ -230,7 +237,8 @@ def count(path):
     if runs.GetBranch("genEventCount"):
         for entry in runs:
             generated += entry.genEventCount
-    return f.Get("Events").GetEntries(), generated
+    kept, read = f.Get("Events").GetEntries(), f.Get("AllEvents_count")
+    return kept, int(read.GetBinContent(1)) if read else kept, generated
 
 def take_out_configuration(files):
     # ParameterSets, 2.4 MB, is the cmsRun configuration. haddnano.py would keep one per piece.
@@ -271,6 +279,8 @@ def merge(piece, final, events):
             local.append("piece_%d.root" % n)
             subprocess.check_call(["xrdcp", "-s", "-f", p, local[-1]] if split(p)[0] else ["cp", p, local[-1]])
         parts = [count(p) for p in local]
+        order = sorted(range(len(local)), key=lambda n: parts[n][0] == 0)   # haddnano.py takes the variables of
+        local = [local[n] for n in order]                                    # the first file: it must have events
         subprocess.check_call(["cp", local[0], "first.root"])
         take_out_configuration(local)
         with open("merge.log", "w") as log:
@@ -278,9 +288,9 @@ def merge(piece, final, events):
         if code != 0:
             sys.exit("haddnano.py failed:\n" + open("merge.log").read()[-3000:])
         put_configuration("first.root", "merged.root")
-        found, wanted = count("merged.root"), (sum(p[0] for p in parts), sum(p[1] for p in parts))
-        if found != wanted or found[0] != events:
-            sys.exit("merged file has (events, generated) %s, pieces %s, expected %d events" % (found, wanted, events))
+        found, wanted = count("merged.root"), tuple(map(sum, zip(*parts)))
+        if found != wanted or found[1] != events:
+            sys.exit("merged file has (events, read, generated) %s, pieces %s, expected %d events" % (found, wanted, events))
         put("merged.root", final)
     except BaseException:
         move(lock, pieces[0])
@@ -421,9 +431,10 @@ def run_with_bar(cmd, total, log, env, label):
                     if m:
                         first = first or time.time()
                         done = max(done, int(m.group(1)))
-                    m = re.match(r"output: (\d+) events, (\d+) branches, ([\d.]+) kB/event", line)
+                    m = re.match(r"output: (\d+) events, (\d+) kept, (\d+) branches, ([\d.]+) kB/event", line)
                     if m:
-                        info = {"events": int(m.group(1)), "branches": int(m.group(2)), "kB": float(m.group(3))}
+                        info = {"events": int(m.group(1)), "kept": int(m.group(2)), "branches": int(m.group(3)),
+                                "kB": float(m.group(4))}
                         done = total
                     line = lines.get_nowait()
                 ended = True
@@ -660,7 +671,8 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     if args.part_scores == "all":
         text = text.replace(head, head + ALL_SCORES)
     with open(cfg, "w") as f:
-        f.write(text + OVERRIDES + (SLIM if args.variables == "slim" else ""))
+        f.write(text + OVERRIDES + (SLIM if args.variables == "slim" else "") +
+                (PRESELECT if args.skim == "lepton" else ""))
     return cfg
 
 
@@ -1295,6 +1307,9 @@ def parse(year, doc):
                          "the Nano files, or full names)")
     ap.add_argument("-samples", metavar="FILE",
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
+    ap.add_argument("-skim", choices=["none", "lepton"], default="none",
+                    help="lepton = keep only events with a loose lepton, see A_skim.py; the sums of weights stay "
+                         "those of all events. Being tested: not for production yet (default none)")
     ap.add_argument("-store", choices=["cern", "ihep"], default="cern",
                     help="batch: where the Nano files go, your EOS at CERN (default) or IHEP, " + os.path.basename(IHEP))
     ap.add_argument("-block", type=float, metavar="GB",
@@ -1528,13 +1543,14 @@ def main(year=None, doc=None):
     if not args.tag and args.store == "cern":
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     worker = os.path.join(workdir, "worker.sh")
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "A_variables.py")) as f:
-        variables = f.read()
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(scripts, "A_variables.py")) as f, open(os.path.join(scripts, "A_skim.py")) as g:
+        variables, skim = f.read(), g.read()
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
                 .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
                 .replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
-                .replace("@VARIABLES@", variables.strip()))
+                .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()))
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
@@ -1555,13 +1571,14 @@ def main(year=None, doc=None):
     steps.done()
     made = sum(os.path.getsize(t["output"]) for t, ok in zip(tasks, good) if ok)
     done = sum(res.get("events", 0) for res in results)
+    kept = sum(res.get("kept", 0) for res in results)
     here = os.path.dirname(os.path.abspath(__file__))
     rows = [("Status", "OK, all %d events are in the output" % total if all(good) else
              "INCOMPLETE: %d of %d files are good" % (sum(good), len(good))),
-            ("Events", share),
+            ("Events", share + ("" if args.skim == "none" else "; %d kept, %.1f%%" % (kept, 100.0 * kept / max(1, done)))),
             ("Variables", "%s, %s" % (results[0].get("branches", "?"), scores)),
             ("Output", [("" if ok else "BAD  ") + t["output"] for t, ok in zip(tasks, good)]),
-            ("Output size", "%.1f MB, %.2f kB per event" % (made / 1e6, made / 1e3 / max(1, done))),
+            ("Output size", "%.1f MB, %.2f kB per event" % (made / 1e6, made / 1e3 / max(1, kept))),
             ("Speed", "%.1f events/s, start-up included" % (done / max(1, sum(res["seconds"] for res in results)))),
             ("Logs", near(workdir) + "/")]
     if all(good):
