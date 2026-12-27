@@ -991,6 +991,10 @@ rank = ifThenElse(isUndefined(HEPSPEC / TotalCpus), 0, HEPSPEC / TotalCpus)
 requirements = %s
 +MaxRuntime = %d
 max_retries = 2
+# A job that crawls (3 times its expected time, less than 20%% CPU) starts once more, on another node.
+periodic_hold = JobStatus == 2 && NumJobStarts < 2 && time() - JobCurrentStartDate > %d && RemoteUserCpu + RemoteSysCpu < 0.2 * (time() - JobCurrentStartDate)
+periodic_hold_reason = "A1: this job crawls"
+periodic_release = HoldReasonCode == 3 && time() - EnteredCurrentStatus > 60
 %soutput = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
@@ -998,7 +1002,9 @@ queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tas
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
             start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, cfg, args.proxy,
             args.threads, MEMORY * args.threads,
-            " && ".join('(Machine != "%s")' % x for x in SLOW_NODES), args.hours * 3600,
+            " && ".join(['(Machine != "%s")' % x for x in SLOW_NODES] + [
+                '(isUndefined(MY.LastRemoteHost) || TARGET.Machine != split(MY.LastRemoteHost, "@")[1])']), args.hours * 3600,
+            max(1200, 3 * (START_UP + max(cost([t], args) for t in tasks) / SPEED_BATCH) + MAX_DELAY),
             "max_materialize = %d\n" % together if len(tasks) > together else ""))
     steps.done("done, software package %s" % ("made" if new else "reused"))
     cluster = None
