@@ -37,7 +37,7 @@ OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output
 NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
 WIDTH = 100
-TAILS = 10             # live logs read per refresh of -status
+TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
 JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
 MAX_AT_ONCE = 1000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
@@ -855,31 +855,17 @@ def running_events(cluster, number):
     return int(found[-1]) - 1 if found else None
 
 
-def progress(cluster, tasks, jobs, readings):
-    """Events processed by each running job: {job: events}, and whether some are estimates.
-    To stay light, one refresh reads the logs of at most TAILS jobs, in turn. The other jobs are
-    estimated from their last reading or from the mean speed. readings is kept between refreshes."""
-    clock = time.time()
+def progress(cluster, tasks, jobs):
+    """Events processed by each running job: {job: events}, and whether they are estimates. To stay light
+    on lxplus, the live logs are read only if few jobs run; else the speed of the ended jobs is used."""
     running = [n for n, j in enumerate(jobs) if j["state"] == "RUNNING"]
-    chosen = sorted(running, key=lambda n: readings[n][0] if n in readings else 0)[:TAILS]
-    for n in chosen:
-        events = running_events(cluster, n)
-        if events is not None:
-            readings[n] = (clock, events, max(1, clock - jobs[n]["since"]))
-        elif n in readings:
-            when, old, runtime = readings[n]   # no answer: go on from the last reading, at the same speed
-            readings[n] = (clock, old * (1 + (clock - when) / runtime), runtime + clock - when)
-    speeds = [readings[n][1] / readings[n][2] for n in running if n in readings]
-    mean = sum(speeds) / len(speeds) if speeds else 0
-    now = {}
-    for n in running:
-        if n in readings:
-            when, events, runtime = readings[n]
-            now[n] = events + (clock - when) * events / runtime
-        else:
-            now[n] = 0 if n in chosen else mean * (clock - jobs[n]["since"])
-        now[n] = min(now[n], 0.99 * tasks[n]["events"])
-    return now, len(running) > len(chosen)
+    if len(running) <= TAILS:
+        return {n: running_events(cluster, n) or 0 for n in running}, False
+    ended = [(t["events"], j["since"] - j["start"]) for t, j in zip(tasks, jobs) if j["state"] == "DONE" and j["start"]]
+    seconds = sum(x for _, x in ended)
+    speed = sum(x for x, _ in ended) / seconds if seconds else SPEED_BATCH
+    clock = time.time()
+    return {n: min((clock - jobs[n]["since"]) * speed, 0.99 * tasks[n]["events"]) for n in running}, True
 
 
 def run_start(workdir, log):
@@ -899,14 +885,14 @@ def share_of(part, whole):
     return "<1%" if 0 < percent < 1 else ">99%" if 99 < percent < 100 else "%.0f%%" % percent
 
 
-def status_lines(workdir, log, tasks, readings):
+def status_lines(workdir, log, tasks):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
     answered = ask_condor(cluster, jobs)
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
     total = sum(t["events"] for t in tasks)
-    now, estimated = progress(cluster, tasks, jobs, readings) if answered else ({}, False)
+    now, estimated = progress(cluster, tasks, jobs) if answered else ({}, False)
     done += sum(now.values())
     groups = finals(tasks)
     merged = sum(all(jobs[n]["state"] == "DONE" for n in x) for x in groups.values())
@@ -914,14 +900,11 @@ def status_lines(workdir, log, tasks, readings):
     events = "%s%.1f%% events done" % ("~" if estimated else "", 100.0 * done / total)
     if "final" in tasks[0]:
         events += ", %d/%d files ready" % (merged, len(groups))
-    top = [] if ended else table_lines([("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events))])
-    bottom = "cluster %s:  %s job%s" % (cluster, ", ".join(
-        "%d/%d (%s) %s" % (count[k], len(tasks), share_of(count[k], len(tasks)), k.lower()) for k in (
-            "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]), "" if len(tasks) == 1 else "s")
-    if ended:
-        bottom += ", " + events
-    if not answered:
-        bottom += "   (from the job log, condor_q does not answer)"
+    rows = [("Cluster", cluster + ("" if answered else "   (states from the job log, condor_q does not answer)"))]
+    rows += [(k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
+             for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]]
+    rows.append(("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events)))
+    top = table_lines(rows)
     lines = []
     for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
         mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
@@ -954,17 +937,16 @@ def status_lines(workdir, log, tasks, readings):
     if lines:
         top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
     if not ended:
-        return top + [banner(bottom)], ended
+        return top + ["-" * WIDTH], ended
     last = max(j["since"] for j in jobs)
-    bottom += ", at %s after %s" % (time.strftime("%H:%M:%S", time.localtime(last)), words(last - run_start(workdir, log)))
+    bottom = "at %s after %s" % (time.strftime("%H:%M:%S", time.localtime(last)), words(last - run_start(workdir, log)))
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
 
 
 def show_status(workdir, log, tasks, every):
     """Print the state of the jobs; on a terminal, refresh it
     in place until all jobs have ended. Then merge what the jobs left unmerged."""
-    readings = {}
-    lines, ended = status_lines(workdir, log, tasks, readings)
+    lines, ended = status_lines(workdir, log, tasks)
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         if ended:
@@ -986,7 +968,7 @@ def show_status(workdir, log, tasks, every):
             if ended:
                 break
             time.sleep(every)
-            lines, ended = status_lines(workdir, log, tasks, readings)
+            lines, ended = status_lines(workdir, log, tasks)
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
     finally:
@@ -1117,8 +1099,8 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
-    ap.add_argument("-watch", type=float, default=15, metavar="S",
-                    help="with -status: refresh every S seconds, 0 = show it once (default 15)")
+    ap.add_argument("-watch", type=float, default=60, metavar="S",
+                    help="with -status: refresh every S seconds, 0 = show it once (default 60)")
     ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
     ap.add_argument("-samples", metavar="FILE", default=os.path.join(here, "A1_samples_%s.txt" % year),
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % year)
