@@ -19,6 +19,7 @@ import A_core as core
 CRAB = "/cvmfs/cms.cern.ch/common/crab"
 JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shorter means an earlier end of the last job
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
+MAX_EVENTS = 300000     # per job, about 4 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
@@ -136,7 +137,7 @@ def plan(sample, args):
     whole = sum(f["events"] for f in sample["files"])
     events = min(args.events or whole, whole)
     seconds = FULL * core.event_cost(sample["name"], args)
-    per_job = args.events_per_job or int(JOB_HOURS * 3600 / seconds)
+    per_job = args.events_per_job or min(MAX_EVENTS, int(JOB_HOURS * 3600 / seconds))
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
     per_job = max(per_job, -(-events // MAX_JOBS))
