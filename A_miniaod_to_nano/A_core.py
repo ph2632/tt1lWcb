@@ -29,7 +29,10 @@ RELEASE = "CMSSW_10_6_31"
 ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
+# -store ihep: the Nano files go to T2_CN_Beijing, in this folder instead of <outbase>
+IHEP = "root://cceos.ihep.ac.cn:1094//eos/ihep/cms/store/user/%s/Antonis_tt1lWcb"
 LXPLUS_EVENTS = 2000   # interactive runs with more events get a warning, see lxplus_warning()
+PIECES_GB = 50         # -store ihep: room on EOS for the pieces that wait for their merging
 LXPLUS_LOAD = 0.8      # and all of them if the load per core of the node is higher than this
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
@@ -151,7 +154,7 @@ echo "written: $OUTPUT"
 
 # Part of the worker, python 2 and 3: store a file, and merge the pieces of one Nano file.
 PIECES = r"""
-import os, re, subprocess, sys
+import os, re, subprocess, sys, time
 
 # haddnano.py of the release; it is not marked executable on cvmfs, so python has to run it.
 HADDNANO = os.path.join(os.environ["CMSSW_RELEASE_BASE"], "bin", os.environ["SCRAM_ARCH"], "haddnano.py")
@@ -167,6 +170,12 @@ def quiet(*cmd):
 def exists(path):
     server, name = split(path)
     return quiet("xrdfs", server, "stat", name) if server else os.path.exists(name)
+
+def size(path):
+    server, name = split(path)
+    p = subprocess.Popen(["xrdfs", server, "stat", name], stdout=subprocess.PIPE)
+    m = re.search(r"Size:\s+(\d+)", p.communicate()[0].decode())
+    return int(m.group(1)) if m else -1
 
 def move(a, b):
     server, name = split(a)
@@ -185,8 +194,15 @@ def remove(path):
 def put(local, path):
     # Under its final name a file is always complete, because it is renamed after the copy.
     server, name = split(path)
-    if server:
+    if server and "cern.ch" in server:
         subprocess.check_call(["xrdcp", "-s", "-f", "-p", "--cksum", "adler32", local, path + ".part"])
+    elif server:   # other sites do not know all options: check the size instead
+        for left in (2, 1, 0):
+            if subprocess.call(["xrdcp", "-s", "-f", local, path + ".part"]) == 0 and size(path + ".part") == os.path.getsize(local):
+                break
+            if not left:
+                sys.exit("cannot copy to %s" % path)
+            time.sleep(60)
     else:
         quiet("mkdir", "-p", os.path.dirname(name))
         subprocess.check_call(["cp", local, name + ".part"])
@@ -231,7 +247,7 @@ def put_configuration(source, target):
 def merge(piece, final, events):
     stem, total = re.match(r"(.*)_\d+_of_(\d+)\.root$", piece).groups()
     pieces = ["%s_%d_of_%s.root" % (stem, n, total) for n in range(1, int(total) + 1)]
-    if len(pieces) == 1:
+    if len(pieces) == 1 and split(piece)[0] == split(final)[0]:
         replace(piece, final)
         print("merged: %s (1 piece)" % final)
         return
@@ -552,7 +568,8 @@ def look_up(text, year, args):
     return {"dataset": dataset, "is_data": is_data, "primary": primary, "campaign": campaign, "conditions": conditions,
             "name": name + (extension.group(0) if extension else ""), "every": every, "files": files,
             "ids": file_ids(every), "sites": list_sites(dataset),
-            "outdir": os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, "Data" if is_data else "MC")}
+            "outdir": os.path.join(IHEP % getpass.getuser() if args.store == "ihep" else args.outbase,
+                                   "test/" + args.tag if args.tag else "", year, "Data" if is_data else "MC")}
 
 
 def free_space(folder):
@@ -569,8 +586,8 @@ def free_space(folder):
     return (int(m.group(2)) - int(m.group(1))) / 1e9 if m else None
 
 
-def no_longer_needed(args, year):
-    """Nano files that are not made again if they are missing, because their trees or their skim are made
+def no_longer_needed(outputs, args, year):
+    """Those Nano files that are not made again if they are missing, because their trees or their skim are made
     and checked: the names, one per line, in A1_trees_done_<year>.txt (written by step B) and in
     A3_skim_done_<year>.txt (written by step A3). The names are added there before a Nano file is deleted."""
     names = []
@@ -579,8 +596,7 @@ def no_longer_needed(args, year):
         if os.path.exists(path):
             with open(path) as f:
                 names += [line.split("#")[0].strip() for line in f]
-    return {os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, kind, n)
-            for n in names if n for kind in ("MC", "Data")}
+    return {x for x in outputs if os.path.basename(x) in names}
 
 
 def one_block(missing, args):
@@ -748,6 +764,30 @@ def other_outputs(tasks, outdir, sample, ids):
                   if x not in ours and ending.sub("", x) in stems)
 
 
+def remote(path):
+    """(server, path there) of a root:// address"""
+    return re.match(r"(root://[^/]+)/(/.*)", path).groups()
+
+
+def sizes(files):
+    """{file: bytes} of those files that exist, on EOS at CERN or at another site"""
+    found = {x: os.path.getsize(x) for x in files if not x.startswith("root://") and os.path.exists(x)}
+    for folder in {os.path.dirname(x) for x in files if x.startswith("root://")}:
+        server, name = remote(folder)
+        p = subprocess.run(["xrdfs", server, "ls", "-l", name], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=300)
+        if p.returncode != 0 and "3011" not in p.stderr and "o such file" not in p.stderr:   # not just a missing folder
+            sys.exit("\nCannot list %s:\n%s" % (folder, p.stderr.strip()))
+        there = {}
+        for line in p.stdout.splitlines():
+            m = re.match(r"-.*\s(\d+)\s.*?(\S+)$", line)   # the size is the last pure number; its place differs between versions
+            if m:
+                there[os.path.basename(m.group(2))] = int(m.group(1))
+        found.update((x, there[os.path.basename(x)]) for x in files
+                     if os.path.dirname(x) == folder and os.path.basename(x) in there)
+    return found
+
+
 def on_eos(path):
     return "root://eosuser.cern.ch/" + path if path.startswith("/eos/user/") else path
 
@@ -801,7 +841,10 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
             f.write("%s %d %d %s %s %d\n" % (t["input"], t["first"], t["maxevents"], on_eos(t["output"]),
                                              on_eos(t["final"]), t["final_events"]))
     for d in {os.path.dirname(t[k]) for t in tasks for k in ("output", "final")}:
-        os.makedirs(d, exist_ok=True)
+        if not d.startswith("root://"):
+            os.makedirs(d, exist_ok=True)
+        elif subprocess.call(["xrdfs", remote(d)[0], "mkdir", "-p", remote(d)[1]]) != 0:
+            sys.exit("\nCannot make the folder %s" % d)
     jdl = os.path.join(workdir, "A1.sub")
     # The names of the queue variables must not be HTCondor commands: "input" would be taken as
     # the standard input file, and the MiniAOD would be copied to the node before the job starts.
@@ -1113,10 +1156,10 @@ def close_runs(args):
                 with open(x, errors="replace") as f:
                     text += f.read()
         files = list(finals(tasks))
-        if (m.group(2) == "local" and text.count("\nwritten: ") < len(tasks)) or not all(map(os.path.exists, files)):
+        if (m.group(2) == "local" and text.count("\nwritten: ") < len(tasks)) or len(sizes(files)) < len(files):
             continue
         peak = [int(x) for x in re.findall(r"peak memory: (\d+) MB", text)]
-        size = sum(map(os.path.getsize, files)) / 1e6
+        size = sum(sizes(files).values()) / 1e6
         head = "" if os.path.exists(book) else "# Finished A1 runs: time, mode, cluster, sample, events, files, output size, time, memory, folder\n"
         with open(book, "a") as f:
             f.write(head + "  ".join(x for x in (
@@ -1140,8 +1183,8 @@ def open_batch_runs(args):
     runs.sort(key=lambda x: int(os.path.basename(x[1])[:-len(".log")]))
     for run in runs:
         jobs = job_states(run[1], len(run[2]))
-        if any(j["state"] not in ("DONE", "FAILED", "REMOVED") or j["state"] == "FAILED" and
-               not os.path.exists(t.get("final", t["output"])) for j, t in zip(jobs, run[2])):
+        failed = {t.get("final", t["output"]) for j, t in zip(jobs, run[2]) if j["state"] == "FAILED"}
+        if any(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in jobs) or len(sizes(failed)) < len(failed):
             show.append(run)
     return show or runs[-1:]
 
@@ -1212,8 +1255,10 @@ def parse(year, doc):
                          "the Nano files, or full names)")
     ap.add_argument("-samples", metavar="FILE",
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
-    ap.add_argument("-block", type=float, default=200, metavar="GB",
-                    help="batch: make at most this much Nano in one run, 0 = no limit (default 200)")
+    ap.add_argument("-store", choices=["cern", "ihep"], default="cern",
+                    help="batch: where the Nano files go, your EOS at CERN (default) or IHEP, " + os.path.basename(IHEP))
+    ap.add_argument("-block", type=float, metavar="GB",
+                    help="batch: make at most this much Nano in one run, 0 = no limit (default 200, for -store ihep 1000)")
     ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
     ap.add_argument("-variables", choices=["slim", "all"], default="slim",
@@ -1243,6 +1288,10 @@ def parse(year, doc):
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
+    if args.store == "ihep" and args.where != "batch":
+        ap.error("-store ihep works only with -where batch")
+    if args.block is None:
+        args.block = 1000 if args.store == "ihep" else 200
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
     return args
 
@@ -1251,6 +1300,7 @@ def main(year=None, doc=None):
     """year: a key of YEARS, or None to take it from the option -year"""
     args = parse(year, doc)
     year = args.year
+    os.environ["X509_USER_PROXY"] = args.proxy
     if args.status:
         return show_status(open_batch_runs(args), args.watch)
     close_runs(args)
@@ -1261,7 +1311,6 @@ def main(year=None, doc=None):
             sys.exit("\nNanoTuples is not built in %s, or EOS does not show it on this node now:\n"
                      "%s/PhysicsTools/NanoTuples is empty. Try another lxplus node." % (args.cmssw, part))
     hours = check_proxy(args.proxy)
-    os.environ["X509_USER_PROXY"] = args.proxy
 
     names = full_names(args.sample, args.samples) if args.sample else read_samples(args.samples)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -1278,13 +1327,18 @@ def main(year=None, doc=None):
     pieces = os.path.join(args.tmp, "pieces", run_name)
     planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
     outputs = [t["final"] for p in planned for t in p]
-    exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
+    # a file that exists or is being made at CERN is not made again at IHEP, and the other way round for the queue
+    at_cern = {x: x.replace(IHEP % getpass.getuser(), args.outbase) for x in outputs}
+    exist, busy = set(sizes(outputs)) if args.where != "grid" else set(), set()
+    if args.store == "ihep":
+        exist |= {x for x in outputs if os.path.exists(at_cern[x])}
     together, free, step, coming, sites = 1, None, 0, 0, []
     if args.where == "batch":
         queued = in_queue(args)
-        coming = NANO[args.variables, args.part_scores][0] * sum(queued.values()) / 1e6
-        busy = set(queued) & set(outputs)
-        processed = set() if args.redo else no_longer_needed(args, year) & set(outputs)
+        coming = NANO[args.variables, args.part_scores][0] * sum(n for x, n in queued.items() if not x.startswith("root://")) / 1e6
+        queued = {x.replace(IHEP % getpass.getuser(), args.outbase) for x in queued}
+        busy = {x for x in outputs if at_cern[x] in queued}
+        processed = set() if args.redo else no_longer_needed(outputs, args, year)
         exist -= processed
         skip = busy if args.redo else busy | exist | processed
         missing = [t for p in planned for t in p if t["final"] not in skip]
@@ -1373,7 +1427,7 @@ def main(year=None, doc=None):
         size = "%.0f MB" % (1e3 * gb) if gb < 1 else "%.1f GB" % gb
         space = free_space(args.outbase)
         if space is not None:
-            size += "; %.0f GB free on EOS" % space
+            size += "; %.0f GB free on EOS%s" % (space, ", used only for the pieces" if args.store == "ihep" else "")
         name = os.path.basename(outputs[0]) if len(outputs) == 1 else (
             first["name"] if len(samples) == 1 else "<sample>") + "_<id>.root"
         rows.append(("Output", ["%s/%s" % (outdir, name),
@@ -1406,10 +1460,11 @@ def main(year=None, doc=None):
                  "  Test:       add  -events 1000\n  Everything: add  -where batch\n"
                  "  Really run it here:  add  -force" % (total, words(total / SPEED)))
 
-    if space is not None and gb + coming > 0.9 * space and not args.force:
+    here = min(gb, PIECES_GB) if args.store == "ihep" else gb   # GB that this run needs on EOS at CERN
+    if space is not None and here + coming > 0.9 * space and not args.force:
         sys.exit("\nSTOPPED: the output needs about %.0f GB%s and %.0f GB are free on EOS.\n"
                  "  Make the trees of finished Nano files and delete those, use a smaller  -block,  or add  -force" % (
-                     gb, ", the jobs in the queue %.0f GB more" % coming if coming >= 1 else "", space))
+                     here, ", the jobs in the queue %.0f GB more" % coming if coming >= 1 else "", space))
 
     workdir = os.path.join(args.workdir, run_name)
     os.makedirs(workdir)
@@ -1425,7 +1480,7 @@ def main(year=None, doc=None):
         steps.begin("Write the CRAB configuration")
         write_crab(first["dataset"], is_data, cfg, args, workdir, year, steps)
         return
-    if not args.tag:
+    if not args.tag and args.store == "cern":
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
     worker = os.path.join(workdir, "worker.sh")
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "A_variables.py")) as f:
