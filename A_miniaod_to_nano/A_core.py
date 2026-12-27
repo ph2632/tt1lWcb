@@ -1149,7 +1149,7 @@ def parse(year, doc):
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
     if year is None:
-        ap.add_argument("-year", required=True, choices=list(YEARS), help="data-taking period")
+        ap.add_argument("-year", choices=list(YEARS), help="data-taking period, needed for all but -status")
     ap.add_argument("-events", type=int, metavar="N", help="number of events of each sample (default: all)")
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
@@ -1181,13 +1181,17 @@ def parse(year, doc):
     ap.add_argument("-crab_site", default="T3_CH_CERNBOX")
     args = ap.parse_args()
     args.year = year = year or args.year
+    args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
+    if args.status:   # it shows the batch runs of all periods
+        return args
+    if not year:
+        ap.error("choose the period, for example  -year 2018")
     args.samples = args.samples or os.path.join(here, "A1_samples_%s.txt" % year)
     if args.events is not None and args.events <= 0:
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
-    args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
     return args
 
 

@@ -8,7 +8,7 @@ A1_samples_<year>.txt.
                                                                   test of one sample on lxplus
     python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch          next block of samples, HTCondor files only
     python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch -submit  the same, and submit
-    python3 A1_MiniAOD_to_Nano.py -year 2018 -status               state of the last batch run of that year
+    python3 A1_MiniAOD_to_Nano.py -status                          state of the open batch runs, all years
 
 Without -events, all events of each sample are used. A batch run makes only the Nano files that
 do not exist yet, up to -block GB, so the same command makes the next ones. For data, give the full
