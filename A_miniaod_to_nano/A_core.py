@@ -1466,6 +1466,7 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch and grid: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
+    ap.add_argument("-resubmit", action="store_true", help="with -status and -sample: repeat the failed CRAB jobs of these samples")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
     ap.add_argument("-sample", nargs="+", metavar="NAME",
@@ -1502,6 +1503,8 @@ def parse(year, doc):
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
+    if args.resubmit and not (args.status and args.sample):
+        ap.error("-resubmit needs -status and -sample, for example  -status -resubmit -sample TTToHadronic")
     if args.status:   # it shows the batch runs of all periods
         return args
     if not year:

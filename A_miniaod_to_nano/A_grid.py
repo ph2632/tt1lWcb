@@ -39,6 +39,12 @@ START=$(date +%s)
 echo "host $(hostname)  site ${GLIDEIN_CMSSite:-?}  cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
 cmsRun -j FrameworkJobReport.xml -p PSet.py
 CODE=$?
+if [ $CODE = 134 ] || [ $CODE = 139 ]; then   # cmsRun crashes in 1 of ~200 jobs, not at the same event; CRAB does not repeat it
+    echo "cmsRun crashed with code $CODE after $(( $(date +%s) - START )) s, once more"
+    rm -f FrameworkJobReport.xml nano.root all_events.root
+    cmsRun -j FrameworkJobReport.xml -p PSet.py
+    CODE=$?
+fi
 echo "cmsRun exit code $CODE, wall time $(( $(date +%s) - START )) s"
 [ $CODE = 0 ] || fail $CODE "cmsRun failed"
 if [ -n "@TRIM@" ]; then
@@ -322,7 +328,8 @@ def states(text):
 
 
 def show_status(runs, args):
-    """One line per sample. A sample is complete when all jobs finished and CRAB read all its events."""
+    """One line per sample. A sample is complete when all jobs finished and its files on EOS hold all its events."""
+    wanted = re.split(r"[\s,]+", " ".join(args.sample or []))
     for workdir, info in runs:
         print(core.banner("CRAB   %s   %s" % (info["year"], os.path.basename(workdir))))
         lines = ["%-40s %6s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "copy", "done", "failed")]
@@ -356,7 +363,14 @@ def show_status(runs, args):
                 line += "   %s %d of %d events, %d of %d files%s" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"],
                                                                      files, total, ", %d damaged" % bad if bad else "")
             elif failed:
-                line += "\n%s again: crab resubmit -d %s" % (" " * 19, core.near(project))
+                if args.resubmit and p["name"] in wanted:
+                    text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
+                    with open(os.path.join(workdir, "submit.log"), "a") as f:
+                        f.write(text)
+                    line += "   sent again" if re.search(r"resubmi\w+ request (was )?(successfully )?sent", text, re.I) else (
+                        "   RESUBMIT FAILED: %s" % " ".join(text.splitlines()[-2:]))
+                else:
+                    line += "   to repeat them: -status -resubmit -sample %s" % p["name"]
             lines.append(line)
         core.table([("Samples", lines)])
         info["closed"] = all(p.get("complete") for p in info["plans"])
