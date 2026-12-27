@@ -707,6 +707,20 @@ def in_queue(args):
     return busy
 
 
+def other_route(samples, args):
+    """Names of the samples that are made or being made on the grid if this is a batch run, and the other way round:
+    the two use different file names, so all events of such a sample would exist twice."""
+    if args.where == "batch":
+        import A_grid
+        queued = {p["output"].split("tt1lWcb_Nano/")[-1].rsplit("/", 1)[0] + "/" + p["name"]
+                  for _, info in A_grid.open_runs(args) for p in info["plans"] if p.get("task")}
+        return [x["name"] for x in samples if glob.glob("%s/%s/*/*/%s_*.root" % (x["outdir"], x["primary"], x["name"])) or
+                "%s/%s/%s" % (os.path.relpath(x["outdir"], args.outbase), x["primary"], x["name"]) in queued]
+    queued = in_queue(args)
+    return [x["name"] for x in samples if any(re.match(re.escape("%s/%s_" % (x["outdir"], x["name"])) + "[0-9A-F]{8}[_.]", f)
+                                              for f in list(queued) + glob.glob("%s/%s_*.root" % (x["outdir"], x["name"])))]
+
+
 def make_config(year, is_data, args, workdir):
     """Write the cmsRun configuration once, with cmsDriver.py inside the el7 container."""
     y = YEARS[year]
@@ -1493,6 +1507,13 @@ def main(year=None, doc=None):
         sys.exit("\nData and MC need different configurations: run them separately")
     if len({(x["outdir"], x["name"]) for x in samples}) < len(samples):
         sys.exit("\nTwo of the samples would get the same output names")
+    if args.where != "local":
+        double = other_route(samples, args)
+        if double:
+            print("LEFT OUT, made %s already: %s" % ("on the grid" if args.where == "batch" else "on batch", ", ".join(double)))
+            samples = [x for x in samples if x["name"] not in double]
+            if not samples:
+                sys.exit("Nothing to do")
     if args.where == "grid":   # CRAB splits and tracks the jobs itself
         import A_grid
         return A_grid.run(samples, is_data, year, args, steps)
