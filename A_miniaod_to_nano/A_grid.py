@@ -22,6 +22,7 @@ MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
+SITES = {"cern": "T3_CH_CERNBOX", "ihep": "T2_CN_Beijing"}
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
 FOLDER = {"cern": "tt1lWcb_Nano", "ihep": "Antonis_tt1lWcb"}
 
