@@ -628,7 +628,7 @@ def free_space(folder):
                            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"\busedlogicalbytes=(\d+).*\bmaxlogicalbytes=(\d+)", p.stdout)
+    m = re.search(r"\buid=%s .*\busedlogicalbytes=(\d+).*\bmaxlogicalbytes=(\d+)" % os.path.basename(home.group(0)), p.stdout)
     return (int(m.group(2)) - int(m.group(1))) / 1e9 if m else None
 
 
