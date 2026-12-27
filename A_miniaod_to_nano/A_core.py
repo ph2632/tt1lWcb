@@ -51,7 +51,11 @@ MAX_AT_ONCE = 1000     # and at most; the scheduler of one lxplus user runs abou
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 # The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
-READERS_PER_SITE = 300 # jobs that read from one site at the same time
+READERS_PER_SITE = {"T1": 300, "T2": 150, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time
+# Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
+DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
+ T2_DE_DESY T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_IT_Pisa T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
+ T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt T2_US_Wisconsin""".split()
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
 OPENS_PER_S = 1.0      # the jobs open their input spread over this rate, at most MAX_DELAY
 MAX_DELAY = 300        # s
@@ -120,8 +124,10 @@ fi
 echo "host $(hostname)  release $CMSSW_BASE  input $INPUT  first $SKIP  events $NEV"
 START=$(date +%s)
 A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" python -c '
-import random, resource, subprocess, sys, time
+import os, random, re, resource, subprocess, sys, time
 for left in (4, 3, 2, 1, 0):
+    if left == 2:   # the chosen site does not deliver: take any site
+        os.environ["A1_INPUT"] = re.sub("/store/test/xrootd/[^/]+", "", os.environ["A1_INPUT"])
     code = subprocess.call(sys.argv[1:])
     if code not in (84, 85) or not left:   # 84, 85: the input file cannot be opened or read
         break
@@ -664,15 +670,48 @@ def readers_now(args):
     for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
         with open(os.path.join(os.path.dirname(os.path.dirname(log)), "tasks.json")) as f:
             info = json.load(f)
-        left = sum(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in job_states(log, len(info["tasks"])))
-        for site in info.get("sites", []):
-            readers[site] += min(left, info["together"]) / len(info["sites"])
+        left = [t for t, j in zip(info["tasks"], job_states(log, len(info["tasks"])))
+                if j["state"] not in ("DONE", "FAILED", "REMOVED")]
+        for t in left:   # older runs did not choose the site
+            sites = [t["site"]] if "site" in t else info.get("sites", [])
+            for site in sites:
+                readers[site] += min(1.0, info.get("together", 300) / float(len(left))) / len(sites)
     return readers
 
 
-def jobs_at_once(threads, sites, readers):
+def choose_sites(files, samples, readers):
+    """({MiniAOD file: site}, jobs that may read together). files: tasks of one MiniAOD file each. The files
+    are spread over the sites with a full copy, so that no site gets more jobs than READERS_PER_SITE,
+    earlier runs included."""
+    def room(site):
+        return max(10.0, READERS_PER_SITE.get(site, READERS_PER_SITE["T1" if site.startswith("T1") else "T2"]) - readers[site])
+
+    copies = {}
+    for x in samples:
+        full = [name.replace("_Disk", "") for name, _, ok in x["sites"] if ok]
+        copies[x["name"]] = [name for name in full if name in DIRECT_SITES] or full[:1] or ["T2_unknown"]
+    load, chosen = collections.Counter(), {}
+    for t in sorted(files, key=lambda t: (len(copies[t["sample"]]), -t["events"])):   # those with few copies first
+        site = min(copies[t["sample"]], key=lambda x: (load[x] + t["events"]) / room(x))
+        chosen[t["lfn"]] = site
+        load[site] += t["events"]
+    total = float(sum(load.values()))
+    return chosen, int(min(room(x) * total / n for x, n in load.items())) if total else 0
+
+
+def mix_sites(tasks):
+    """The tasks in an order in which every site is read all the time; the tasks of one file stay together."""
+    count = collections.Counter(t["site"] for t in tasks)
+    seen, place = collections.Counter(), {}
+    for t in tasks:
+        place.setdefault(t["lfn"], (seen[t["site"]] + 0.5) / count[t["site"]])
+        seen[t["site"]] += 1
+    return sorted(tasks, key=lambda t: place[t["lfn"]])
+
+
+def jobs_at_once(threads, readers):
     """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
-    more than one site with the input can serve beside the readers of earlier runs."""
+    more than the grid sites can serve (readers)."""
     memory, free = MEMORY * threads, 0
     try:
         p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
@@ -683,8 +722,7 @@ def jobs_at_once(threads, sites, readers):
             free += min(int(cores) // threads, int(mb) // memory)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
-    room = max([READERS_PER_SITE - readers[x] for x in sites] or [READERS_PER_SITE])   # all jobs may get the same site
-    limit = min(MAX_AT_ONCE, max(50, int(room)))
+    limit = min(MAX_AT_ONCE, max(50, readers))
     return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
 
 
@@ -721,7 +759,7 @@ def events_used(files, limit):
     return used
 
 
-def make_tasks(sample, args, pieces, step, skip):
+def make_tasks(sample, args, pieces, step, skip, chosen={}):
     """List of tasks (input, first event, events, output, final). maxevents = -1 means the whole file.
     There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
     <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores or
@@ -735,10 +773,12 @@ def make_tasks(sample, args, pieces, step, skip):
         final = os.path.join(sample["outdir"], name + ".root")
         if final in skip:
             continue
+        site = chosen.get(f["name"])
+        address = REDIRECTOR + ("/store/test/xrootd/" + site if site in DIRECT_SITES else "") + f["name"]
         jobs = min(JOBS_PER_FILE, -(-total // step)) if step else 1
         for n in range(jobs):
             first, end = total * n // jobs, total * (n + 1) // jobs
-            tasks.append({"sample": sample["name"], "lfn": f["name"], "input": REDIRECTOR + f["name"],
+            tasks.append({"sample": sample["name"], "lfn": f["name"], "input": address, "site": site,
                           "first": first, "events": end - first,
                           "maxevents": -1 if end - first == f["events"] else end - first,
                           "output": os.path.join(pieces, "%s_%d_of_%d.root" % (name, n + 1, jobs))
@@ -1332,7 +1372,7 @@ def main(year=None, doc=None):
     exist, busy = set(sizes(outputs)) if args.where != "grid" else set(), set()
     if args.store == "ihep":
         exist |= {x for x in outputs if os.path.exists(at_cern[x])}
-    together, free, step, coming, sites = 1, None, 0, 0, []
+    together, free, step, coming = 1, None, 0, 0
     if args.where == "batch":
         queued = in_queue(args)
         coming = NANO[args.variables, args.part_scores][0] * sum(n for x, n in queued.items() if not x.startswith("root://")) / 1e6
@@ -1347,13 +1387,15 @@ def main(year=None, doc=None):
             sys.exit("\nSTOPPED: -redo starts from the first file every time, so it never gets past one block of %.0f GB.\n"
                      "  Move the old Nano files away and run without -redo, or add  -block 0" % args.block)
         skip = skip | {t["final"] for t in missing[len(block):]}
-        sites = sorted({name for x in samples for name, _, ok in x["sites"] if ok})
-        together, free = jobs_at_once(args.threads, sites, readers_now(args))
+        chosen, readers = choose_sites(block, samples, readers_now(args))
+        together, free = jobs_at_once(args.threads, readers)
         step = args.events_per_job
         if step is None:
             step = split_size(sum(t["events"] for t in block), together)
-        planned = [make_tasks(x, args, pieces, step, skip) for x in samples]
+        planned = [make_tasks(x, args, pieces, step, skip, chosen) for x in samples]
     tasks = [t for p in planned for t in p]
+    if args.where == "batch":
+        tasks = mix_sites(tasks)
     if not tasks:
         sys.exit("\nNothing to do: of the %d Nano files, %d exist, %d are being made by earlier jobs%s.\n"
                  "To make the existing ones again: add  -redo" % (
@@ -1394,12 +1436,12 @@ def main(year=None, doc=None):
     outdir = first["outdir"]
     if len(samples) == 1:
         every = first["every"]
-        inputs = sorted({t["input"] for t in tasks})
+        inputs = sorted({t["lfn"] for t in tasks})
         full = [name for name, n, ok in first["sites"] if ok]
         part = ["%s (%d)" % (name, n) for name, n, ok in first["sites"] if not ok]
         if len(part) > 4:
             part = part[:4] + ["%d more sites" % (len(part) - 4)]
-        index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
+        index = {f["name"]: i for i, f in enumerate(every, 1)}
         used = [every[index[name] - 1] for name in inputs]
         used_gb = sum(f["size"] for f in used) / 1e9
         where = "at " + ", ".join(full) if full else "no site has all files; partly at " + ", ".join(part)
@@ -1436,6 +1478,9 @@ def main(year=None, doc=None):
         rows.append(("Jobs", "%d job%s, %s%d events each%s" % (
             len(tasks), "" if len(tasks) == 1 else "s", "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
             "; %d free cores now" % free if free else "")))
+        used = collections.Counter(t["site"] for t in tasks)
+        rows.append(("Read from", ", ".join("%s %d%%" % (x, round(100.0 * n / len(tasks))) for x, n in used.most_common(5)) +
+                     (" and %d more sites" % (len(used) - 5) if len(used) > 5 else "")))
         if already or busy or processed:
             rows.append(("Skipped", "Nano files: " + ", ".join("%d %s" % (n, x) for n, x in (
                 (already, "exist"), (len(busy), "are being made by earlier jobs"), (len(processed), "have their trees or skim")) if n)))
@@ -1473,7 +1518,7 @@ def main(year=None, doc=None):
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
         json.dump({"dataset": ", ".join(x["dataset"] for x in samples), "started": steps.start,
-                   "sites": sites, "together": together, "options": vars(args), "tasks": tasks}, f, indent=1)
+                   "together": together, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
     if args.where == "grid":
