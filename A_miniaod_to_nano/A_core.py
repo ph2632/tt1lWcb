@@ -56,12 +56,12 @@ TTWJetsToQQ 12.6;TTZToLLNuNu 19.5;TTZToQQ 12.1;TTbb_4f 13.6;TWZ 20.5;WJetsToLNu_
 WJetsToQQ 0.03;WWTo1L1Nu2Q 3.0;WW 0.83;WZTo2Q2L 4.7;WZ 0.72;ZJetsToQQ 0.04;ZZ 0.58;ttHToNonbb 16.4;ttHToTauTau 18.5;SingleMuon 0.6
 SingleElectron 1.0;EGamma 1.0""".strip().replace(";", "\n").splitlines())}
 SKIMMED = 2.7
-# With a skim, the early cuts (A_skim.py) decide the time: an event that fails them costs READ of a full one. They keep
-# EARLY times more events than the final cut: 15.4% against 12.7% in 64,636 ttW events.
-READ, EARLY = 0.05, 1.25
+# With a skim, the early cuts (A_skim.py) decide the time: an event that fails them costs READ of a full one, an event in
+# the final file EARLY full ones, as they also pass some others (15.4% against 12.7% in ttW). Batch tests, 27 Dec 2026.
+READ, EARLY = 0.05, 1.7
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
-SLOW_NODES = ["b9p18p8103.cern.ch"]   # batch nodes where jobs got almost no CPU time, 27 Dec 2026
+SLOW_NODES = ["b9p18p8103.cern.ch", "b9p17p4257.cern.ch"]   # batch nodes where jobs were 20 times slower or more, 27 Dec 2026
 PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
@@ -74,7 +74,7 @@ READERS_PER_SITE = {"T1": 300, "T2": 150, "T2_ES_CIEMAT": 300}   # jobs that rea
 # Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
 DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
  T2_DE_DESY T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_IT_Pisa T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
- T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt T2_US_Wisconsin""".split()
+ T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt""".split()   # Wisconsin refuses the login of the xrootd client in CMSSW
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
 OPENS_PER_S = 1.0      # the first jobs open their input spread over this rate at each site, at most MAX_DELAY
 MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones start one by one
@@ -147,7 +147,7 @@ START=$(date +%s)
 A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" python -c '
 import os, random, re, resource, subprocess, sys, time
 for left in (4, 3, 2, 1, 0):
-    if left == 2:   # the chosen site does not deliver: take any site
+    if left == 3:   # the chosen site does not deliver: take any site
         os.environ["A1_INPUT"] = re.sub("/store/test/xrootd/[^/]+", "", os.environ["A1_INPUT"])
     code = subprocess.call(sys.argv[1:])
     if code not in (84, 85) or not left:   # 84, 85: the input file cannot be opened or read
