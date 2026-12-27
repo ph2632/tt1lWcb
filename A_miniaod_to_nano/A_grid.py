@@ -25,6 +25,7 @@ TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
 # for each event in the final file (ttW, 0.069 with 12.8% kept, includes the events that only pass the early cuts)
 READ, KEPT = 0.0045, 0.5
+READ_DATA = 0.02        # guess, replace it after the first data test: most data events pass the trigger, so more is read
 FULL = 0.26             # s per event without skim: 2017 signal on batch
 START_UP = 150          # s per job outside the event loop, same tests
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
@@ -141,7 +142,7 @@ def plan(sample, args):
     """What one CRAB task will do."""
     whole = sum(f["events"] for f in sample["files"])
     events = min(args.events or whole, whole)
-    seconds = FULL if args.skim == "none" else READ + KEPT * core.kept_fraction(sample["name"])
+    seconds = FULL if args.skim == "none" else (READ_DATA if sample["is_data"] else READ) + KEPT * core.kept_fraction(sample["name"])
     per_job = args.events_per_job or min(MAX_EVENTS, int(JOB_HOURS * 3600 / seconds))
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
@@ -218,7 +219,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
         os.chmod(script, 0o755)
         p["request"] = "%s_%s_%s" % (year, p["name"][:70], stamp)
         limit = "config.Data.totalUnits = %d\n" % p["events"] if p["events"] < p["whole"] else ""
-        if is_data:
+        if args.lumi_mask:
             limit += "config.Data.lumiMask = %r\n" % args.lumi_mask
         p["config"] = os.path.join(folder, "crab_config.py")
         p["area"] = os.path.join(workdir, "crab")
@@ -230,8 +231,12 @@ def write_files(samples, plans, is_data, year, args, workdir):
 
 def run(samples, is_data, year, args, steps):
     """-where grid: print the plan, write the files, and submit with -submit."""
-    if is_data and not args.lumi_mask:
-        sys.exit("\nData need the golden JSON: add  -lumi_mask <file or URL>")
+    if args.file:
+        sys.exit("\n-file does not work with -where grid: CRAB takes the whole dataset. Use -lumi_mask with the lumi sections of the file")
+    if args.lumi_mask and "://" not in args.lumi_mask:
+        args.lumi_mask = os.path.abspath(args.lumi_mask)
+        if not os.path.exists(args.lumi_mask):
+            sys.exit("\n-lumi_mask: no such file: %s" % args.lumi_mask)
     plans = [plan(x, args) for x in samples]
     print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   grid  ]" % year).center(core.WIDTH, "-"))
     lines = ["%-44s %8s %7s %9s %8s" % ("", "events", "jobs", "CPU h", "GB")]
@@ -242,7 +247,8 @@ def run(samples, is_data, year, args, steps):
                                                     tuple(sum(p[x] for p in plans) for x in ("jobs", "hours", "gb"))))
     core.table([("Setup", "%s, CRAB, %s" % (core.RELEASE, {"none": "no skim", "lepton": "early cuts before GloParT only",
                                                            "stepB": "skim: early cuts before GloParT, then the cuts of step B"}[args.skim])),
-                ("Samples", lines), ("Output site", SITES[args.store])])
+                ("Samples", lines), ("Output site", SITES[args.store])] +
+               ([("Lumi mask", "%s: the numbers above are those of the whole samples" % core.near(args.lumi_mask))] if args.lumi_mask else []))
     gb, space = sum(p["gb"] for p in plans), core.free_space(args.outbase)
     if space is not None and gb > 0.9 * space and not args.force:
         sys.exit("\nSTOPPED: the output needs about %.0f GB and %.0f GB are free on EOS. Use fewer samples, or add  -force" % (gb, space))
@@ -264,7 +270,7 @@ def run(samples, is_data, year, args, steps):
         task = re.search(r"Task name:\s*(\S+)", log)
         p["task"] = task.group(1) if task else None
         with open(os.path.join(workdir, "grid.json"), "w") as f:
-            json.dump({"year": year, "store": args.store, "plans": plans}, f, indent=1)
+            json.dump({"year": year, "store": args.store, "lumi_mask": args.lumi_mask, "plans": plans}, f, indent=1)
         # the client leaves its 47 MB package behind, and AFS is nearly full
         for root, _, names in os.walk(p["area"]):
             for name in names:
@@ -320,7 +326,8 @@ def show_status(runs, args):
                 report = in_cmssw(args, ["%s report -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                 read = re.search(r"(\d+) events have been read", report)
                 read = int(read.group(1)) if read else 0
-                if read == p["whole"] or p["events"] < p["whole"] and read:   # a test with -events ends at a lumi section
+                # a test with -events ends at a lumi section; with a lumi mask the expected number is not known
+                if read == p["whole"] or read and (p["events"] < p["whole"] or info.get("lumi_mask")):
                     p["complete"] = read
                 line += "   %s %d of %d events" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"])
             elif failed:

@@ -1496,7 +1496,7 @@ def parse(year, doc):
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
-    ap.add_argument("-lumi_mask", metavar="JSON", help="grid, data: golden JSON, file or URL")
+    ap.add_argument("-lumi_mask", metavar="JSON", help="grid: only the lumi sections in this JSON, file or URL (default: all; step B applies the golden JSON to data)")
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
