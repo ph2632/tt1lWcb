@@ -1,0 +1,83 @@
+diff --git a/A_miniaod_to_nano/A_core.py b/A_miniaod_to_nano/A_core.py
+index 70030c8..005ca8f 100644
+--- a/A_miniaod_to_nano/A_core.py
++++ b/A_miniaod_to_nano/A_core.py
+@@ -987,7 +987,7 @@ def job_states(log, njobs):
+     """State of each job from the HTCondor event log."""
+     names = {"000": "IDLE", "001": "RUNNING", "004": "IDLE", "005": "ENDED", "007": "IDLE", "009": "REMOVED",
+              "010": "SUSPENDED", "011": "RUNNING", "012": "HELD", "013": "IDLE"}
+-    jobs = [dict(state="IDLE", since=None, start=None, detail="") for _ in range(njobs)]
++    jobs = [dict(state="IDLE", since=None, start=None, detail="", used=0) for _ in range(njobs)]
+     if not os.path.exists(log):
+         return jobs
+     job = None
+@@ -997,6 +997,8 @@ def job_states(log, njobs):
+             if m:
+                 job = jobs[int(m.group(2))] if m.group(1) in names else None
+                 if job is not None:
++                    if job["state"] == "RUNNING":   # time on a core until this event, also of tries that did not end well
++                        job["used"] += max(0, log_time(m.group(3)) - job["since"])
+                     job.update(state=names[m.group(1)], since=log_time(m.group(3)), detail="")
+                     if m.group(1) == "001":
+                         job["start"] = job["since"]
+@@ -1029,6 +1031,39 @@ def ask_condor(cluster, jobs):
+     return p.returncode == 0
+ 
+ 
++def cores_per_job(workdir):
++    with open(os.path.join(workdir, "tasks.json")) as f:
++        return json.load(f).get("options", {}).get("threads", 1)
++
++
++def core_hours(jobs, cores):
++    """Hours for which the jobs have held their cores; this is what the batch system counts."""
++    seconds = sum(j["used"] + (time.time() - j["start"] if j["state"] == "RUNNING" and j["start"] else 0) for j in jobs)
++    return cores * seconds / 3600.0
++
++
++def batch_priority():
++    """One row with the user's priority in the batch system and the rank in the accounting group. condor_userprio
++    does not answer from lxplus; the collector has the same numbers."""
++    try:
++        p = subprocess.run(["condor_status", "-any", "-constraint", 'MyType=="Accounting" && IsAccountingGroup==false',
++                            "-af", "Name", "Priority", "PriorityFactor", "WeightedResourcesUsed", "Ceiling"],
++                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=20)
++        users = []
++        for line in p.stdout.splitlines():
++            x = line.split()
++            if len(x) == 5 and "undefined" not in x:
++                group, _, user = x[0].split("@")[0].rpartition(".")
++                users.append((group, user, float(x[1]) / float(x[2]), float(x[3]), float(x[4])))
++        group, _, mine, cores, ceiling = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
++    except (OSError, ValueError, ZeroDivisionError, subprocess.TimeoutExpired):
++        return []
++    others = [u[2] for u in users if u[0] == group and u[1] != getpass.getuser() and u[3] > 0]
++    text = "%.0f (lower is better), rank %d of %d users running in %s" % (
++        mine, 1 + sum(x < mine for x in others), 1 + len(others), group)
++    return table_lines([("Batch priority", text + ("; limited to %.0f cores" % ceiling if ceiling >= 0 else ""))])
++
++
+ def running_events(cluster, number):
+     """Events that a running job has processed, from the end of its live log on the batch node."""
+     try:
+@@ -1095,6 +1130,7 @@ def status_lines(workdir, log, tasks):
+     top += table_lines([
+         (k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
+         for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]])
++    top += table_lines([("Core hours", "%.0f used" % core_hours(jobs, cores_per_job(workdir)))])
+     lines = []
+     for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
+         mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
+@@ -1145,9 +1181,11 @@ def status_lines(workdir, log, tasks):
+ def show_status(runs, every):
+     """Print the state of the jobs of these runs [(folder, log, tasks)]; on a terminal, refresh it
+     in place until all jobs have ended. Then merge what the jobs left unmerged."""
++    priority = batch_priority()   # asked once, not at every refresh
++
+     def look():
+         views = [status_lines(*x) for x in runs]
+-        return [x for lines, _ in views for x in lines], all(ended for _, ended in views)
++        return priority + [x for lines, _ in views for x in lines], all(ended for _, ended in views)
+ 
+     def merge():
+         for workdir, log, tasks in runs:
