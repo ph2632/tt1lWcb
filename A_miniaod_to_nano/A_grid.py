@@ -19,7 +19,7 @@ import A_core as core
 CRAB = "/cvmfs/cms.cern.ch/common/crab"
 JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shorter means an earlier end of the last job
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
-MAX_EVENTS = 300000     # per job, about 4 MiniAOD files: a failed job then loses less
+MAX_EVENTS = 300000     # per job, 4 to 9 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 FULL = 0.21             # s per fully processed event: the first CRAB test, 20,350 ttW events in 7 jobs, 27 Dec 2026
