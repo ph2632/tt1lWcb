@@ -8,6 +8,7 @@ configuration that uses the same cmsRun configuration.
 import argparse
 import collections
 import concurrent.futures
+import difflib
 import getpass
 import glob
 import hashlib
@@ -501,6 +502,32 @@ def period(processed, is_data):
     if not m:
         return None
     return m.group(1) if m.group(1) != "2016" else "2016APV" if "HIPM" in processed else "2016noAPV"
+
+
+def full_names(words, listed):
+    """Primary dataset names for the names given with -sample: short names, as in the names of the Nano
+    files, of the samples in the file listed (also those after a #), or full names, separated by
+    commas or spaces."""
+    known = {}
+    with open(listed) as f:
+        for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+)", f.read(), re.M):
+            known.setdefault(short_name(name.split("/")[1] if name.startswith("/") else name), []).append(name)
+    names = []
+    for word in re.split(r"[\s,\[\]]+", " ".join(words)):
+        if not word:
+            continue
+        if word in known and len(known[word]) == 1:
+            names += known[word]
+        elif word.startswith("/") or "Tune" in word:
+            names.append(word)
+        else:
+            near_ones = known.get(word) or difflib.get_close_matches(word, known, 5, 0.5) or sorted(known)
+            sys.exit("\n%s: %s. Nothing was started. Possible names:\n  %s" % (
+                word, "several samples have this name" if word in known else "no such sample in %s" % near(listed),
+                "\n  ".join(near_ones)))
+    if len(set(names)) < len(names) or not names:
+        sys.exit("\n-sample: a sample is given twice" if names else "\n-sample: no name given")
+    return names
 
 
 def look_up(text, year, args):
@@ -1162,7 +1189,9 @@ def parse(year, doc):
     ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
     ap.add_argument("-watch", type=float, default=60, metavar="S",
                     help="with -status: refresh every S seconds, 0 = show it once (default 60)")
-    ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
+    ap.add_argument("-sample", nargs="+", metavar="NAME",
+                    help="only these samples, for example  -sample TTWJetsToQQ,ZZ  (short names, as in the names of "
+                         "the Nano files, or full names)")
     ap.add_argument("-samples", metavar="FILE",
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
     ap.add_argument("-block", type=float, default=200, metavar="GB",
@@ -1216,7 +1245,7 @@ def main(year=None, doc=None):
     hours = check_proxy(args.proxy)
     os.environ["X509_USER_PROXY"] = args.proxy
 
-    names = [args.sample] if args.sample else read_samples(args.samples)
+    names = full_names(args.sample, args.samples) if args.sample else read_samples(args.samples)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         samples = list(pool.map(lambda n: look_up(n, year, args), names))
     is_data = samples[0]["is_data"]

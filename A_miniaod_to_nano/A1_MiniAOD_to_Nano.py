@@ -4,11 +4,13 @@
 -year is 2016APV, 2016noAPV, 2017 or 2018. The samples to produce are the lines without # in
 A1_samples_<year>.txt.
 
-    python3 A1_MiniAOD_to_Nano.py -year 2018 -sample TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8 -events 1000
+    python3 A1_MiniAOD_to_Nano.py -year 2018 -sample TTToSemiLeptonic_Vcb -events 1000
                                                                   test of one sample on lxplus
     python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch          next block of samples, HTCondor files only
     python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch -submit  the same, and submit
     python3 A1_MiniAOD_to_Nano.py -status                          state of the open batch runs, all years
+
+-sample takes one or several samples, with their short or full names: -sample TTWJetsToQQ,ZZ
 
 Without -events, all events of each sample are used. A batch run makes only the Nano files that
 do not exist yet, up to -block GB, so the same command makes the next ones. For data, give the full
