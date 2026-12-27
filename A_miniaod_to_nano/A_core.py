@@ -623,7 +623,7 @@ def readers_now(args):
 
 def jobs_at_once(threads, sites, readers):
     """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
-    more than the sites with the input can serve beside the readers of earlier runs."""
+    more than one site with the input can serve beside the readers of earlier runs."""
     memory, free = MEMORY * threads, 0
     try:
         p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
@@ -634,7 +634,7 @@ def jobs_at_once(threads, sites, readers):
             free += min(int(cores) // threads, int(mb) // memory)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
-    room = sum(max(0, READERS_PER_SITE - readers[x]) for x in sites) if sites else READERS_PER_SITE
+    room = max([READERS_PER_SITE - readers[x] for x in sites] or [READERS_PER_SITE])   # all jobs may get the same site
     limit = min(MAX_AT_ONCE, max(50, int(room)))
     return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
 
