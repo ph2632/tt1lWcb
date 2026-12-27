@@ -1083,8 +1083,9 @@ def close_runs(args):
 
 
 def open_batch_runs(args):
-    """The batch runs with jobs in the queue, oldest first; if there is none, the last run: [(folder, log, tasks)]."""
-    runs = []
+    """The batch runs with jobs in the queue, or with failed jobs whose Nano files are still missing,
+    oldest first; if there is none, the last run: [(folder, log, tasks)]."""
+    runs, show = [], []
     for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
         workdir = os.path.dirname(os.path.dirname(log))
         with open(os.path.join(workdir, "tasks.json")) as f:
@@ -1092,8 +1093,12 @@ def open_batch_runs(args):
     if not runs:
         sys.exit("No open batch run in %s; finished runs are in A1_runs.txt" % near(args.workdir))
     runs.sort(key=lambda x: int(os.path.basename(x[1])[:-len(".log")]))
-    busy = [x for x in runs if any(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in job_states(x[1], len(x[2])))]
-    return busy or runs[-1:]
+    for run in runs:
+        jobs = job_states(run[1], len(run[2]))
+        if any(j["state"] not in ("DONE", "FAILED", "REMOVED") or j["state"] == "FAILED" and
+               not os.path.exists(t.get("final", t["output"])) for j, t in zip(jobs, run[2])):
+            show.append(run)
+    return show or runs[-1:]
 
 
 def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
