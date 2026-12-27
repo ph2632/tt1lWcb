@@ -70,7 +70,7 @@ MAX_AT_ONCE = 3000     # and at most; the scheduler of one lxplus user runs abou
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 # The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
-READERS_PER_SITE = {"T1": 300, "T2": 150, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time; with 600 at FNAL they waited 80% of the time
+READERS_PER_SITE = {"T1": 600, "T2": 300, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time
 # Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
 DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
  T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
