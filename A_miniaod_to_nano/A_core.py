@@ -569,14 +569,16 @@ def free_space(folder):
     return (int(m.group(2)) - int(m.group(1))) / 1e9 if m else None
 
 
-def with_trees(args, year):
-    """Nano files that are not needed any more, because their trees are made and checked: the names in
-    A1_trees_done_<year>.txt, one per line. Step B adds a name there before it deletes the Nano file."""
-    path = os.path.join(os.path.dirname(args.workdir), "A1_trees_done_%s.txt" % year)
-    if not os.path.exists(path):
-        return set()
-    with open(path) as f:
-        names = [line.split("#")[0].strip() for line in f]
+def no_longer_needed(args, year):
+    """Nano files that are not made again if they are missing, because their trees or their skim are made
+    and checked: the names, one per line, in A1_trees_done_<year>.txt (written by step B) and in
+    A3_skim_done_<year>.txt (written by step A3). The names are added there before a Nano file is deleted."""
+    names = []
+    for book in ("A1_trees_done_%s.txt", "A3_skim_done_%s.txt"):
+        path = os.path.join(os.path.dirname(args.workdir), book % year)
+        if os.path.exists(path):
+            with open(path) as f:
+                names += [line.split("#")[0].strip() for line in f]
     return {os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, kind, n)
             for n in names if n for kind in ("MC", "Data")}
 
@@ -1282,9 +1284,9 @@ def main(year=None, doc=None):
         queued = in_queue(args)
         coming = NANO[args.variables, args.part_scores][0] * sum(queued.values()) / 1e6
         busy = set(queued) & set(outputs)
-        in_trees = set() if args.redo else with_trees(args, year) & set(outputs)
-        exist -= in_trees
-        skip = busy if args.redo else busy | exist | in_trees
+        processed = set() if args.redo else no_longer_needed(args, year) & set(outputs)
+        exist -= processed
+        skip = busy if args.redo else busy | exist | processed
         missing = [t for p in planned for t in p if t["final"] not in skip]
         block = one_block(missing, args)
         if args.redo and len(block) < len(missing):
@@ -1301,7 +1303,7 @@ def main(year=None, doc=None):
     if not tasks:
         sys.exit("\nNothing to do: of the %d Nano files, %d exist, %d are being made by earlier jobs%s.\n"
                  "To make the existing ones again: add  -redo" % (
-                     len(outputs), len(exist), len(busy), " and %d have their trees" % len(in_trees) if in_trees else ""))
+                     len(outputs), len(exist), len(busy), " and %d have their trees or skim" % len(processed) if processed else ""))
     if args.where == "batch" and len(tasks) > MAX_SUBMIT:
         sys.exit("\nSTOPPED: %d jobs, but one run can have %d. Comment out some samples in %s and run them\n"
                  "after these, or use more events per job." % (len(tasks), MAX_SUBMIT, near(args.samples)))
@@ -1380,9 +1382,9 @@ def main(year=None, doc=None):
         rows.append(("Jobs", "%d job%s, %s%d events each%s" % (
             len(tasks), "" if len(tasks) == 1 else "s", "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
             "; %d free cores now" % free if free else "")))
-        if already or busy or in_trees:
+        if already or busy or processed:
             rows.append(("Skipped", "Nano files: " + ", ".join("%d %s" % (n, x) for n, x in (
-                (already, "exist"), (len(busy), "are being made by earlier jobs"), (len(in_trees), "have their trees")) if n)))
+                (already, "exist"), (len(busy), "are being made by earlier jobs"), (len(processed), "have their trees or skim")) if n)))
         if len(block) < len(missing):
             rows.append(("Block", "%d of %d missing files now, at most %.0f GB; the same command makes the next ones" % (
                 len(block), len(missing), args.block)))
