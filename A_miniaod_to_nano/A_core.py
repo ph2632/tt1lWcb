@@ -34,7 +34,7 @@ SPEED_BATCH = 5.5     # events/s, mean of 77 batch jobs, 26 Dec 2026
 MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 # 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
-NANO = {("slim", "all"): (2.4, 2700, 769), ("slim", "selected"): (1.9, 2700, 490),
+NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
 WIDTH = 100
 TAILS = 10             # live logs read per refresh of -status

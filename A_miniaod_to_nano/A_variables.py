@@ -1,4 +1,4 @@
-"""Which variables the custom Nano keeps: 769 of 1989 in 2017 MC (Dec 2026). All 316 GloParT v2 scores stay.
+"""Which variables the custom Nano keeps: 772 of 1989 in 2017 MC (Dec 2026). All 316 GloParT v2 scores stay.
 SLIM leaves out, inside cmsRun, what steps B and C do not need; A1 appends it to the configuration.
 The lists below are the HLT_ paths to keep; each job runs this file on its output (python 2 or 3):
     python A_variables.py <in.root> <out.root> <2016|2017|2018> <mc|data>"""
@@ -62,6 +62,9 @@ REVIEW = {
  AK8PFHT800_TrimMass50 AK8PFHT850_TrimMass50 AK8PFHT900_TrimMass50
  AK8PFJet330_TrimMass30_PFAK8BoostedDoubleB_np4 Photon200"""}
 
+# LHEPart_pdgId and LHEPart_status stay: step B counts the leptons with them to remove the tW overlap.
+DROP = ["LHEPart_" + x for x in ("pt", "eta", "phi", "mass", "incomingpz", "spin")]
+
 
 def paths(year, is_data):
     """(must be there, may be missing) as branch names"""
@@ -76,7 +79,7 @@ def paths(year, is_data):
 
 
 def trim_hlt(infile, outfile, year, is_data):
-    """Copy a Nano file with only the listed HLT_ flags; every other tree and object is copied unchanged.
+    """Copy a Nano file with only the listed HLT_ flags and without DROP; every other tree and object is copied unchanged.
     A missing path that step B reads stops the job. Paths that exist only in part of the data, and the paths
     kept for studies, are written as 0 with a warning when they are missing. Files of one sample therefore always have the same branches."""
     import ROOT
@@ -95,7 +98,7 @@ def trim_hlt(infile, outfile, year, is_data):
         print("WARNING: %d HLT paths are not in this file, written as 0: %s" % (len(missing), " ".join(missing)))
     # "HLT*" also covers HLTriggerFirstPath and HLTriggerFinalPath
     events.SetBranchStatus("HLT*", 0)
-    for name in ("L1Reco_step", "L1simulation_step"):
+    for name in ["L1Reco_step", "L1simulation_step"] + DROP:
         if name in have:
             events.SetBranchStatus(name, 0)
     for p in must + may:
@@ -178,8 +181,6 @@ def _slim_nano(process):
     remove('rivet(Lepton|Photon|Met)Table', 'tautagger')
     remove('genSubJetAK8Table', 'genVertexTable', 'genVertexT0Table', 'btagWeightTable')
     remove('(calo|chs|tk)MetTable', 'deepMet.*TuneTable')
-    if hasattr(process, 'lheInfoTable'):
-        process.lheInfoTable.storeLHEParticles = False
     process_out = [m for m in process.outputModules_().values()]
     for out in process_out:
         out.outputCommands.extend([
