@@ -334,7 +334,7 @@ def table(rows):
     print("\n".join(table_lines(rows)), flush=True)
 
 
-def bar(fraction, width=24):
+def bar(fraction, width):
     return "[%s]" % ("|" * int(width * fraction)).ljust(width, "-")
 
 
@@ -1002,7 +1002,7 @@ def status_lines(workdir, log, tasks):
             lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
         top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
-    last_line = " %s  %s%s events" % (bar(done / float(total)), "~" if estimated else "", share_of(done, total))
+    last_line = "%s%s" % ("~" if estimated else "", share_of(done, total))
     if "final" in tasks[0]:
         last_line += ", %d/%d files ready" % (merged, len(groups))
     if not ended:
@@ -1011,8 +1011,8 @@ def status_lines(workdir, log, tasks):
             last_line += ", %s so far" % minutes_text(clock - run_start(workdir, log))
             if count["DONE"] >= 0.1 * len(tasks):   # before that, the speed says little
                 last_line += ", ~%s left" % minutes_text((clock - first) * (total - done) / done)
-        return top + [last_line], ended
-    top.append(last_line)
+        return top + table_lines([("Events", last_line)]), ended
+    top += table_lines([("Events", last_line)])
     last = max(j["since"] for j in jobs)
     bottom = "at %s after %s" % (time.strftime("%H:%M:%S", time.localtime(last)), words(last - run_start(workdir, log)))
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
