@@ -480,13 +480,17 @@ def look_up(text, year, args):
 
 
 def free_space(folder):
-    """Free GB in the EOS home, None if it is not known."""
-    while not os.path.exists(folder):
-        folder = os.path.dirname(folder)
-    try:
-        return shutil.disk_usage(folder).free / 1e9
-    except OSError:
+    """Free GB of the quota in an EOS home folder, None if it is not known."""
+    home = re.match(r"/eos/user/\w/\w+", folder)
+    if not home:
         return None
+    try:
+        p = subprocess.run(["eos", "root://eosuser.cern.ch", "quota", "-m", home.group(0)], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"\busedlogicalbytes=(\d+).*\bmaxlogicalbytes=(\d+)", p.stdout)
+    return (int(m.group(2)) - int(m.group(1))) / 1e9 if m else None
 
 
 def in_queue(args):
