@@ -1386,10 +1386,10 @@ def parse(year, doc):
                          "the Nano files, or full names)")
     ap.add_argument("-samples", metavar="FILE",
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
-    ap.add_argument("-skim", choices=["none", "lepton", "stepB"], default="none",
-                    help="lepton = keep only events with a loose lepton, see A_skim.py; stepB = batch: also the first cut of "
-                         "step B on the final files, see skim_core.py. The sums of weights stay those of all events. "
-                         "Being tested: not for production yet (default none)")
+    ap.add_argument("-skim", choices=["none", "lepton", "stepB"],
+                    help="stepB = batch: keep only events that can be used in step B (cuts in skim_core.py), and only its variables; "
+                         "lepton = only the loose lepton cut before GloParT (A_skim.py); none = all events. The sums of weights "
+                         "are always those of all events. Default: stepB on batch if B1_branches_<year>.txt exists, else none")
     ap.add_argument("-store", choices=["cern", "ihep"], default="cern",
                     help="batch: where the Nano files go, your EOS at CERN (default) or IHEP, " + os.path.basename(IHEP))
     ap.add_argument("-block", type=float, metavar="GB",
@@ -1423,6 +1423,9 @@ def parse(year, doc):
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
+    if args.skim is None:
+        args.skim = "stepB" if args.where == "batch" and os.path.exists(os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "B1_branches_%s.txt" % (year or args.year))) else "none"
     if args.skim == "stepB" and args.where != "batch":
         ap.error("-skim stepB works only with -where batch: the cut is made when the pieces are joined")
     if args.store == "ihep" and args.where != "batch":
@@ -1560,6 +1563,9 @@ def main(year=None, doc=None):
             output_gb(tasks)))
         rows = [("Setup", RELEASE), ("Samples", lines), ("Events", share)]
     rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % (NANO[args.variables, args.part_scores][2] + (OTHER_PATHS.get(year, 0) if args.variables == "slim" else 0)), scores))]
+    if args.where == "batch" or args.skim != "none":
+        rows.append(("Skim", {"none": "none, all events are kept", "lepton": "only events with a loose lepton",
+                              "stepB": "loose lepton before GloParT, then the cuts of step B (skim_core.py)"}[args.skim]))
     gb = output_gb(tasks)
     space = None
     if args.where != "grid":
