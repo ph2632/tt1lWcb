@@ -73,8 +73,8 @@ WAIT = 200             # s from the submission to the start of the first jobs, 9
 READERS_PER_SITE = {"T1": 600, "T2": 300, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time
 # Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
 DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
- T2_DE_DESY T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
- T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt""".split()   # Wisconsin refuses the xrootd client of CMSSW, Pisa is slow or does not answer
+ T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
+ T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt""".split()   # Wisconsin refuses the xrootd client of CMSSW, Pisa and DESY are slow
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
 OPENS_PER_S = 1.0      # the first jobs open their input spread over this rate at each site, at most MAX_DELAY
 MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones start one by one
