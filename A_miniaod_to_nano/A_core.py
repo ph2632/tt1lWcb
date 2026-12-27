@@ -43,6 +43,12 @@ OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output
 # 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
 NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
+# -skim stepB: fraction of events in the final file, by sample name; the first match counts. Estimated from the
+# official NanoAODv9 on 27 Dec 2026. A skimmed event takes 3.4 kB.
+KEPT = [("ST_tW_.*inclusiveDecays", 0.6), ("TTToSemiLeptonic_Vcb", 0.10), ("TTToHadronic_bbDPS", 0.01), ("TTToHadronic", 0.001),
+        ("TT(To|bb).*(DPS|4f)", 0.10), ("TTTo2L2Nu", 0.125), ("TTToSemi", 0.105), ("TTZ|TTW|ttH|TWZ|tWZ", 0.20), ("ST_", 0.016),
+        ("QCD", 0.0003), ("WW|WZ|ZZ", 0.031), ("WJets|ZJets|DYJets", 0.004), ("", 0.2)]
+SKIMMED = 3.4
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
@@ -88,11 +94,11 @@ _gpt._pfMassDecorrelatedInclParticleTransformerV2JetTagsAllSelected = _gpt._pfMa
 
 WORKER = r"""#!/bin/bash
 # usage: worker.sh <config.py> <input> <first event> <events, -1 = all> <output> <threads> [<merged file> <its events>]
-#        worker.sh merge <piece> <merged file> <its events>
+#        worker.sh merge <piece> <merged file> <its events> <input>
 # With <merged file>, the output is one piece of it. The job that finishes the last piece merges them.
 set -e
 if [ "$1" = merge ]; then
-    CFG=""; OUTPUT=$2; FINAL=$3; FINALEVENTS=$4
+    CFG=""; OUTPUT=$2; FINAL=$3; FINALEVENTS=$4; INPUT=$5
 else
     CFG=$1; INPUT=$2; SKIP=$3; NEV=$4; OUTPUT=$5; NTHR=$6; FINAL=$7; FINALEVENTS=$8
 fi
@@ -116,6 +122,8 @@ cd "$WORK"
 cat > pieces.py <<'PY'
 @PIECES@
 PY
+@FINAL_SKIM@
+export A1_DATASET=$(echo "$INPUT" | sed 's#.*/store/[^/]*/[^/]*/\([^/]*\)/.*#\1#')   # primary dataset
 if [ -n "$FINAL" ] && python pieces.py have "$OUTPUT"; then
     python pieces.py merge "$OUTPUT" "$FINAL" "$FINALEVENTS"   # made by an earlier try of this job
     exit
@@ -292,7 +300,7 @@ def merge(piece, final, events):
         found, wanted = count("merged.root"), tuple(map(sum, zip(*parts)))
         if found != wanted or found[1] != events:
             sys.exit("merged file has (events, read, generated) %s, pieces %s, expected %d events" % (found, wanted, events))
-        if skim:   # step B's first cut; the sums of weights stay those of all events
+        if skim and found[0]:   # not if no event has a lepton: the file is empty already. Step B's first cut; the sums of weights stay those of all events
             sys.path.insert(0, os.getcwd())
             import skim_core
             skim_core.skim("merged.root", "skimmed.root", {"needed": "needed.txt", "dataset": os.environ["A1_DATASET"]})
@@ -626,12 +634,21 @@ def no_longer_needed(outputs, args, year):
     return {x for x in outputs if os.path.basename(x) in names}
 
 
+def nano_gb(tasks, args):
+    """Expected size of the final Nano files of these tasks."""
+    per_event, per_file, _ = NANO[args.variables, args.part_scores]
+    files = len({t.get("final", t.get("output", t["lfn"])) for t in tasks})
+    if args.skim != "stepB":
+        return (per_event * sum(t["events"] for t in tasks) + per_file * files) / 1e6
+    kept = {n: next(x for pattern, x in KEPT if re.match(pattern, n)) for n in {t["sample"] for t in tasks}}
+    return (SKIMMED * sum(t["events"] * kept[t["sample"]] for t in tasks) + 100 * files) / 1e6
+
+
 def one_block(missing, args):
     """The first of the missing Nano files (tasks of one file each) that together stay below -block GB."""
-    per_event, per_file, _ = NANO[args.variables, args.part_scores]
     size, n = 0, 0
     while n < len(missing):
-        size += (per_event * missing[n]["events"] + per_file) / 1e6
+        size += nano_gb(missing[n:n + 1], args)
         if args.block and size > args.block and n:
             break
         n += 1
@@ -639,15 +656,17 @@ def one_block(missing, args):
 
 
 def in_queue(args):
-    """Nano files that the batch jobs of earlier runs are still making, with their events still to come."""
+    """Nano files that the batch jobs of earlier runs are still making, with their size still to come in GB."""
     busy = {}
     for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
         with open(os.path.join(os.path.dirname(os.path.dirname(log)), "tasks.json")) as f:
-            tasks = json.load(f)["tasks"]
+            info = json.load(f)
+        tasks, left = info["tasks"], {}
         for t, j in zip(tasks, job_states(log, len(tasks))):
             if j["state"] not in ("DONE", "FAILED", "REMOVED"):
-                name = t.get("final", t["output"])
-                busy[name] = busy.get(name, 0) + t["events"]
+                left.setdefault(t.get("final", t["output"]), []).append(t)
+        made_with = argparse.Namespace(**dict({"variables": "all", "part_scores": "all", "skim": "none"}, **info.get("options", {})))
+        busy.update((name, nano_gb(p, made_with)) for name, p in left.items())
     return busy
 
 
@@ -682,7 +701,7 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
         text = text.replace(head, head + ALL_SCORES)
     with open(cfg, "w") as f:
         f.write(text + OVERRIDES + (SLIM if args.variables == "slim" else "") +
-                (PRESELECT if args.skim == "lepton" else ""))
+                (PRESELECT if args.skim != "none" else ""))
     return cfg
 
 
@@ -1178,7 +1197,7 @@ def merge_leftovers(workdir, tasks):
         if all(os.path.exists(x) for x in pieces):
             print("Merge %d pieces into %s: " % (len(pieces), os.path.basename(final)), end="", flush=True)
             run_quiet([CONTAINER, "--command-to-run", "/bin/bash", os.path.join(workdir, "worker.sh"), "merge",
-                       pieces[0], final, str(tasks[group[0]]["final_events"])], os.path.join(workdir, "merge.log"))
+                       pieces[0], final, str(tasks[group[0]]["final_events"]), tasks[group[0]]["input"]], os.path.join(workdir, "merge.log"))
             print("done", flush=True)
     try:
         os.rmdir(os.path.dirname(tasks[0]["output"]))   # only if it is empty
@@ -1317,9 +1336,10 @@ def parse(year, doc):
                          "the Nano files, or full names)")
     ap.add_argument("-samples", metavar="FILE",
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
-    ap.add_argument("-skim", choices=["none", "lepton"], default="none",
-                    help="lepton = keep only events with a loose lepton, see A_skim.py; the sums of weights stay "
-                         "those of all events. Being tested: not for production yet (default none)")
+    ap.add_argument("-skim", choices=["none", "lepton", "stepB"], default="none",
+                    help="lepton = keep only events with a loose lepton, see A_skim.py; stepB = batch: also the first cut of "
+                         "step B on the final files, see skim_core.py. The sums of weights stay those of all events. "
+                         "Being tested: not for production yet (default none)")
     ap.add_argument("-store", choices=["cern", "ihep"], default="cern",
                     help="batch: where the Nano files go, your EOS at CERN (default) or IHEP, " + os.path.basename(IHEP))
     ap.add_argument("-block", type=float, metavar="GB",
@@ -1353,6 +1373,8 @@ def parse(year, doc):
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
+    if args.skim == "stepB" and args.where != "batch":
+        ap.error("-skim stepB works only with -where batch: the cut is made when the pieces are joined")
     if args.store == "ihep" and args.where != "batch":
         ap.error("-store ihep works only with -where batch")
     if args.block is None:
@@ -1400,7 +1422,7 @@ def main(year=None, doc=None):
     together, free, step, coming = 1, None, 0, 0
     if args.where == "batch":
         queued = in_queue(args)
-        coming = NANO[args.variables, args.part_scores][0] * sum(n for x, n in queued.items() if not x.startswith("root://")) / 1e6
+        coming = sum(gb for x, gb in queued.items() if not x.startswith("root://"))
         queued = {x.replace(IHEP % getpass.getuser(), args.outbase) for x in queued}
         busy = {x for x in outputs if at_cern[x] in queued}
         processed = set() if args.redo else no_longer_needed(outputs, args, year)
@@ -1436,7 +1458,7 @@ def main(year=None, doc=None):
     scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
 
     def output_gb(p):
-        return (NANO[args.variables, args.part_scores][0] * sum(t["events"] for t in p) + NANO[args.variables, args.part_scores][1] * len(finals(p))) / 1e6
+        return nano_gb(p, args)
 
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
@@ -1556,11 +1578,18 @@ def main(year=None, doc=None):
     scripts = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(scripts, "A_variables.py")) as f, open(os.path.join(scripts, "A_skim.py")) as g:
         variables, skim = f.read(), g.read()
+    final_skim = ""
+    if args.skim == "stepB":   # written by the worker next to pieces.py, which then uses it
+        for target, name in (("skim_core.py", "skim_core.py"), ("needed.txt", "B1_branches_%s.txt" % year)):
+            if not os.path.exists(os.path.join(scripts, name)):
+                sys.exit("\n-skim stepB needs %s next to the scripts" % name)
+            with open(os.path.join(scripts, name)) as f:
+                final_skim += "cat > %s <<'END_OF_FILE'\n%s\nEND_OF_FILE\n" % (target, f.read().rstrip())
     with open(worker, "w") as f:
         f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
                 .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
                 .replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
-                .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()))
+                .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()).replace("@FINAL_SKIM@\n", final_skim))
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
