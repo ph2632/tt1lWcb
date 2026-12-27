@@ -21,10 +21,7 @@ JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shor
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
-# s per event on an average core: reading and the early cuts, and all the rest for the events that pass them.
-# 0.26 is the 2017 signal on batch; 0.04 is an estimate, to be replaced by the first CRAB test.
-READ, FULL = 0.04, 0.26
-SITES = {"cern": "T3_CH_CERNBOX", "ihep": "T2_CN_Beijing"}
+FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
 FOLDER = {"cern": "tt1lWcb_Nano", "ihep": "Antonis_tt1lWcb"}
 
@@ -130,27 +127,17 @@ config.Site.storageSite = %(site)r
 """
 
 
-def seconds_per_event(name, skim):
-    """Estimated core seconds per event read; the fraction that reaches GloParT is about 0.04 + 2 x the final one."""
-    if skim == "none":
-        return FULL
-    if re.match("ST_tW_.*inclusiveDecays", name):   # no lepton cut there
-        return READ + FULL * 0.5
-    kept = next(x for pattern, x in core.KEPT if re.match(pattern, name))
-    return READ + FULL * min(1.0, 0.04 + 2 * kept)
-
-
 def plan(sample, args):
     """What one CRAB task will do."""
     whole = sum(f["events"] for f in sample["files"])
     events = min(args.events or whole, whole)
-    seconds = seconds_per_event(sample["name"], args.skim)
+    seconds = FULL * core.event_cost(sample["name"], args)
     per_job = args.events_per_job or int(JOB_HOURS * 3600 / seconds)
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
     per_job = max(per_job, -(-events // MAX_JOBS))
     task = {"sample": sample["name"], "events": events, "lfn": "", "output": sample["name"]}
-    return {"name": sample["name"], "primary": sample["primary"], "dataset": sample["dataset"], "events": events, "whole": whole,
+    return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole,
             "per_job": per_job, "jobs": -(-events // per_job), "hours": events * seconds / 3600,
             "minutes": int(min(1250, max(180, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
@@ -208,8 +195,8 @@ def write_files(samples, plans, is_data, year, args, workdir):
         os.makedirs(folder)
         pset, script = os.path.join(folder, "nano.py"), os.path.join(folder, "job.sh")
         with open(pset, "w") as f:
-            # CRAB sets the input files itself. The skim only needs the name of the sample, after OVERRIDES has run.
-            named = "import os as _os\n_os.environ['A1_INPUT'] = '/%s/'\n" % p["primary"]
+            # CRAB sets the input files itself. The skim only needs the year and the sample, after OVERRIDES has run.
+            named = "import os as _os\n_os.environ['A1_INPUT'] = '/store/any/%s/%s/'\n" % (p["campaign"], p["primary"])
             skim = core.PRESELECT if args.skim != "none" else ""
             if skim and text.count(skim) != 1:
                 sys.exit("\nunexpected cmsRun configuration, cannot prepare it for CRAB")
