@@ -27,7 +27,7 @@ CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 LOCAL_LIMIT = 20000   # events; lxplus is shared
 SPEED = 10.0          # events/s on one core; 8 to 16 measured on lxplus on 26 Dec 2026
-SPEED_BATCH = 5.0     # events/s on the first batch node, 26 Dec 2026
+SPEED_BATCH = 5.5     # events/s, mean of 77 batch jobs, 26 Dec 2026
 MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 KB_PER_EVENT = {"selected": 2.6, "all": 3.0}      # custom Nano, 2017 signal, plus KB_PER_FILE
@@ -36,7 +36,9 @@ BRANCHES_MC = {"selected": 1710, "all": 1989}     # custom Nano, 2017 signal
 WIDTH = 100
 TAILS = 10             # live logs read per refresh of -status
 # Automatic split of a batch run, see split_size().
-JOBS_AT_ONCE = 400     # jobs of one user that can be expected to run together
+JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
+MAX_AT_ONCE = 1000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
+WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
 MAX_JOBS = 2500        # per run; also keeps the number of log files on AFS moderate
 START_UP = 90          # s per batch job: unpack the release, load conditions and the ParT model, copy
@@ -462,21 +464,38 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     return cfg
 
 
-def split_size(events):
+def jobs_at_once(threads):
+    """(jobs expected to run together, free cores now): a tenth of the free cores of the batch system."""
+    memory, free = MEMORY * threads, 0
+    try:
+        p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
+            threads, memory), "-af", "Cpus", "Memory"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            universal_newlines=True, timeout=30)
+        for line in p.stdout.splitlines() if p.returncode == 0 else []:
+            cores, mb = line.split()
+            free += min(int(cores) // threads, int(mb) // memory)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        free = 0
+    return (min(MAX_AT_ONCE, max(50, free // 10)), free) if free else (JOBS_AT_ONCE, None)
+
+
+def split_size(events, together):
     """Events per batch job that finish a run of this many events first.
-    With S jobs at once, start-up time O per job, and speeds v (mean) and w (slow nodes), n events
+    With S jobs together, start-up time O per job, and speeds v (mean) and w (slow nodes), n events
     per job take about  (events/v + events/n*O)/S + n/w ; the minimum is at n = sqrt(events*O*w/S)."""
-    best = (events * START_UP * SPEED_SLOW / JOBS_AT_ONCE) ** 0.5
-    return int(max(best, MIN_PART, events / MAX_JOBS))
+    best = (events * START_UP * SPEED_SLOW / together) ** 0.5
+    return int(max(best, MIN_PART, -(-events // MAX_JOBS)))
 
 
-def batch_minutes(events, jobs, longest):
-    """Estimated minutes from the start of the first jobs to the end of the last one."""
-    full = (events / SPEED_BATCH + jobs * START_UP) / min(jobs, JOBS_AT_ONCE)
-    return max(full + (longest / SPEED_SLOW if jobs > JOBS_AT_ONCE else 0), START_UP + longest / SPEED_SLOW) / 60
+def batch_minutes(events, jobs, longest, together):
+    """Estimated minutes from the submission to the end of the last job."""
+    slowest = START_UP + longest / SPEED_SLOW
+    if jobs > together:
+        slowest += (events / SPEED_BATCH + jobs * START_UP) / together
+    return (WAIT + slowest) / 60
 
 
-def make_tasks(files, args, outdir, sample, ids, pieces):
+def make_tasks(files, args, outdir, sample, ids, pieces, together):
     """List of tasks (input, first event, events, output, final). maxevents = -1 means the whole file.
     There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
     <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores before
@@ -491,7 +510,7 @@ def make_tasks(files, args, outdir, sample, ids, pieces):
                 break
     step = args.events_per_job
     if args.where == "batch" and step is None:
-        step = split_size(sum(n for _, n in used))
+        step = split_size(sum(n for _, n in used), together)
     tasks = []
     for f, total in used:
         name = "%s_%s%s%s" % (sample, ids[f["name"]], "" if total == f["events"] else "_ev1-%d" % total,
@@ -596,6 +615,7 @@ x509userproxy = %s
 MY.SendCredential = True
 request_cpus = %d
 request_memory = %d
+rank = ifThenElse(isUndefined(HEPSPEC / TotalCpus), 0, HEPSPEC / TotalCpus)
 +MaxRuntime = %d
 max_retries = 2
 output = log/$(ClusterId).$(ProcId).out
@@ -991,7 +1011,8 @@ def main(year, doc=None):
     outdir = os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")
     ids = file_ids(every)
     run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
-    tasks = make_tasks(files, args, outdir, sample, ids, os.path.join(args.outbase, "pieces", run_name))
+    together, free = jobs_at_once(args.threads) if args.where == "batch" else (1, None)
+    tasks = make_tasks(files, args, outdir, sample, ids, os.path.join(args.outbase, "pieces", run_name), together)
     outputs = list(finals(tasks))
     longest = max(t["events"] for t in tasks)
     args.hours = args.hours or int(4 * longest / SPEED_SLOW / 3600) + 1
@@ -1013,8 +1034,8 @@ def main(year, doc=None):
         eta = OVERHEAD + total / SPEED
         eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     elif args.where == "batch":
-        eta = "%.0f min after the first jobs start, with up to %d jobs at once" % (
-            batch_minutes(total, len(tasks), longest), min(len(tasks), JOBS_AT_ONCE))
+        eta = "%.0f min from submission to the last job, if %d jobs run at once" % (
+            batch_minutes(total, len(tasks), longest, together), min(len(tasks), together))
     else:
         eta = "%.0f hours of CPU in total" % (total / SPEED_BATCH / 3600)
     whole = sum(f["events"] for f in every)
@@ -1044,9 +1065,11 @@ def main(year, doc=None):
         ("Output file", "%s%s" % (os.path.basename(outputs[0]),
                                   "" if len(outputs) == 1 else " and %d more, one per input file" % (len(outputs) - 1))),
         ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))])
-        + ([("Jobs", "%d jobs of %s%d events%s; pieces are merged, then removed" % (
-            len(tasks), "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
-            "" if args.events_per_job is not None else " (split for the shortest run)"))] if args.where == "batch" else [])
+        + ([("Batch now", "%s free cores" % (free if free else "unknown number of")),
+            ("Jobs", "%d jobs of %s%d events%s; pieces are merged, then removed" % (
+                len(tasks), "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
+                "" if args.events_per_job is not None else " (split for the shortest run)"))]
+           if args.where == "batch" else [])
         + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(outputs)))] if exist else [])
         + ([("Warning", ["%d file%s from another split of the same MiniAOD in this folder: do not use both," % (
                 len(others), "" if len(others) == 1 else "s"),
