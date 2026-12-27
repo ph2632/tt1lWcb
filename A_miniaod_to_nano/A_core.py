@@ -31,6 +31,8 @@ RELEASE = "CMSSW_10_6_31"
 ARCH = "slc7_amd64_gcc700"
 CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
+# The two EOS areas of a user, 1 TB each: (server, folder). 2017 goes to the first, the other years to the second.
+AREAS = {"2017": ("root://eosuser.cern.ch", "/eos/user/{0[0]}/{0}"), "": ("root://eoscms.cern.ch", "/eos/cms/store/user/{0}")}
 # -store ihep: the Nano files go to T2_CN_Beijing, in this folder instead of <outbase>
 IHEP = "root://cceos.ihep.ac.cn:1094//eos/ihep/cms/store/user/%s/Antonis_tt1lWcb"
 LXPLUS_EVENTS = 2000   # interactive runs with more events get a warning, see lxplus_warning()
@@ -616,16 +618,17 @@ def look_up(text, year, args):
 
 
 def free_space(folder):
-    """Free GB of the quota in an EOS home folder, None if it is not known."""
-    home = re.match(r"/eos/user/\w/\w+", folder)
+    """Free GB of the quota in the EOS area of this folder, None if it is not known."""
+    home = re.match(r"/eos/(user/\w|cms/store/user)/\w+", folder)
     if not home:
         return None
+    server = on_eos(home.group(0))[:-len(home.group(0)) - 1]
     try:
-        p = subprocess.run(["eos", "root://eosuser.cern.ch", "quota", "-m", home.group(0)], stdout=subprocess.PIPE,
+        p = subprocess.run(["eos", server, "quota", "-m", home.group(0)], stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"\busedlogicalbytes=(\d+).*\bmaxlogicalbytes=(\d+)", p.stdout)
+    m = re.search(r"\buid=%s .*\busedlogicalbytes=(\d+).*\bmaxlogicalbytes=(\d+)" % os.path.basename(home.group(0)), p.stdout)
     return (int(m.group(2)) - int(m.group(1))) / 1e9 if m else None
 
 
@@ -888,7 +891,15 @@ def sizes(files):
 
 
 def on_eos(path):
-    return "root://eosuser.cern.ch/" + path if path.startswith("/eos/user/") else path
+    for server, folder in AREAS.values():
+        if path.startswith(folder.split("{")[0]):
+            return server + "/" + path
+    return path
+
+
+def area(year):
+    """The user's EOS folder for the Nano files of this year."""
+    return AREAS.get(year, AREAS[""])[1].format(getpass.getuser())
 
 
 def remove_old_packages(keep):
@@ -1397,7 +1408,8 @@ def parse(year, doc):
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, help="batch: maximum run time per job (default: from its events)")
     ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
-    ap.add_argument("-outbase", default=eos + "/tt1lWcb_Nano", help="where the Nano files go")
+    ap.add_argument("-outbase", help="where the Nano files go (default: tt1lWcb_Nano in your EOS home for 2017, in "
+                         "/eos/cms/store/user/<you> for the other years)")
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
@@ -1424,6 +1436,7 @@ def parse(year, doc):
         ap.error("-store ihep works only with -where batch, -store cms only with -where grid")
     if args.block is None:
         args.block = 1000 if args.store == "ihep" else 200
+    args.outbase = args.outbase or area(year) + "/tt1lWcb_Nano"
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
     return args
 
@@ -1474,7 +1487,7 @@ def main(year=None, doc=None):
     together, free, step, coming = 1, None, 0, 0
     if args.where == "batch":
         queued = in_queue(args)
-        coming = sum(gb for x, gb in queued.items() if not x.startswith("root://"))
+        coming = sum(gb for x, gb in queued.items() if x.startswith(os.path.dirname(args.outbase)))
         queued = {x.replace(IHEP % getpass.getuser(), args.outbase) for x in queued}
         busy = {x for x in outputs if at_cern[x] in queued}
         processed = set() if args.redo else no_longer_needed(outputs, args, year)
