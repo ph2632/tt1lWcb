@@ -29,7 +29,7 @@ TTWJetsToLNu_TuneCP5_13TeV-amcatnloFXFX-madspin-pythia8
 TTWJetsToQQ_TuneCP5_13TeV-amcatnloFXFX-madspin-pythia8
 TTZToLLNuNu_M-10_TuneCP5_13TeV-amcatnlo-pythia8
 TTZToQQ_TuneCP5_13TeV-amcatnlo-pythia8
-#TWZ-Zto2Q_TuneCP5_13TeV_madgraph-pythia8   # not fully on disk, needs a recall from tape first
+#TWZ-Zto2Q_TuneCP5_13TeV_madgraph-pythia8   # only on tape: needs a recall first
 ttHToNonbb_M125_TuneCP5_13TeV-powheg-pythia8
 ttHToTauTau_M125_TuneCP5_13TeV-powheg-pythia8
 
