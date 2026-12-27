@@ -1,4 +1,4 @@
-"""Optional skim of A1 (-skim lepton): events without a lepton candidate stop before the slow part, GloParT.
+"""Optional skim of A1 (-skim lepton): events without a lepton candidate and jets stop before the slow part, GloParT.
 PRESELECT is appended to the cmsRun configuration. The sums over ALL events stay in the output: the Runs tree
 (genWeight, scale, PDF) and the histograms allEvents, allGenWeight and allPSWeight that each job adds with this file (python 2 or 3):
     python A_skim.py <nano.root> <all_events.root>"""
@@ -10,11 +10,14 @@ MUON = "pt > 18 && abs(eta) < 2.5 && isLooseMuon"
 # pt of the electron is the one before the energy calibration, which can differ much from Electron_pt: with pt > 20,
 # 15 of 902,244 signal events of step B were missed, with pt > 15 none (60 files, 27 Dec 2026).
 ELECTRON = "pt > 15 && abs(eta) < 2.6 && electronID('mvaEleID-Fall17-iso-V2-wpLoose')"
-# these samples keep all events: the tW overlap needs their fully hadronic part
+# at least 1 AK8 and 3 AK4 jets, before the corrections are applied again: well below the 150 and 15 of step B
+AK8, N_AK8 = "pt > 120 && abs(eta) < 2.6", 1
+AK4, N_AK4 = "pt > 10 && abs(eta) < 2.6", 3
+# no lepton cut for these samples: the tW overlap needs their fully hadronic part
 NO_SKIM = "/ST_tW_(top|antitop)_5f_inclusiveDecays_"
 
 PRESELECT = r"""
-# ---- lepton candidate required before GloParT; weights of all events in a second small file -----
+# ---- lepton candidate and jets required before GloParT; weights of all events in a second small file -----
 def _preselect(process):
     import re
     if re.search(%(no_skim)r, _os.environ.get('A1_INPUT', '')):
@@ -27,6 +30,13 @@ def _preselect(process):
     process.a1Leptons = cms.EDProducer('CandViewMerger', src=cms.VInputTag('a1Muons', 'a1Electrons'))
     process.a1HasLepton = cms.EDFilter('CandViewCountFilter', src=cms.InputTag('a1Leptons'), minNumber=cms.uint32(minimum))
     process.a1Selection = cms.Sequence(process.a1Muons + process.a1Electrons + process.a1Leptons + process.a1HasLepton)
+    # the jets come last: they are read only for events with a lepton
+    for name, source, cut, number in (('AK8', 'slimmedJetsAK8', %(ak8)r, %(n_ak8)d), ('AK4', 'slimmedJets', %(ak4)r, %(n_ak4)d)):
+        setattr(process, 'a1' + name, cms.EDFilter('PATJetSelector', src=cms.InputTag(source), cut=cms.string(cut),
+                                                   cutLoose=cms.string(''), nLoose=cms.uint32(0)))
+        setattr(process, 'a1Has' + name, cms.EDFilter('CandViewCountFilter', src=cms.InputTag('a1' + name),
+                                                      minNumber=cms.uint32(number)))
+        process.a1Selection += getattr(process, 'a1' + name) + getattr(process, 'a1Has' + name)
     process.nanoAOD_step.insert(0, process.a1Selection)
     outputs = list(process.outputModules_().values())
     assert len(outputs) == 1, 'one Nano output module expected'
@@ -50,7 +60,7 @@ def _preselect(process):
     return process
 
 process = _preselect(process)
-""" % {"no_skim": NO_SKIM, "muon": MUON, "electron": ELECTRON}
+""" % {"no_skim": NO_SKIM, "muon": MUON, "electron": ELECTRON, "ak8": AK8, "n_ak8": N_AK8, "ak4": AK4, "n_ak4": N_AK4}
 
 
 def add_sums(nano, all_events):
