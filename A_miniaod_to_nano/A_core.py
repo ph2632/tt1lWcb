@@ -558,14 +558,15 @@ def one_block(missing, args):
 
 
 def in_queue(args):
-    """Nano files that the batch jobs of earlier runs are still making."""
-    busy = set()
+    """Nano files that the batch jobs of earlier runs are still making, with their events still to come."""
+    busy = {}
     for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
         with open(os.path.join(os.path.dirname(os.path.dirname(log)), "tasks.json")) as f:
             tasks = json.load(f)["tasks"]
         for t, j in zip(tasks, job_states(log, len(tasks))):
             if j["state"] not in ("DONE", "FAILED", "REMOVED"):
-                busy.add(t.get("final", t["output"]))
+                name = t.get("final", t["output"])
+                busy[name] = busy.get(name, 0) + t["events"]
     return busy
 
 
@@ -1186,15 +1187,20 @@ def main(year, doc=None):
     planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
     outputs = [t["final"] for p in planned for t in p]
     exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
-    together, free, step = 1, None, 0
+    together, free, step, coming = 1, None, 0, 0
     copied = all(f.get("copy") for x in samples for f, _ in events_used(x["files"], args.events))
     if args.where == "batch":
-        busy = in_queue(args) & set(outputs)
+        queued = in_queue(args)
+        coming = NANO[args.variables, args.part_scores][0] * sum(queued.values()) / 1e6
+        busy = set(queued) & set(outputs)
         in_trees = set() if args.redo else with_trees(args, year) & set(outputs)
         exist -= in_trees
         skip = busy if args.redo else busy | exist | in_trees
         missing = [t for p in planned for t in p if t["final"] not in skip]
         block = one_block(missing, args)
+        if args.redo and len(block) < len(missing):
+            sys.exit("\nSTOPPED: -redo starts from the first file every time, so it never gets past one block of %.0f GB.\n"
+                     "  Move the old Nano files away and run without -redo, or add  -block 0" % args.block)
         skip = skip | {t["final"] for t in missing[len(block):]}
         together, free = jobs_at_once(args.threads, len({name for x in samples for name, _, ok in x["sites"] if ok}), copied)
         step = args.events_per_job
@@ -1314,9 +1320,10 @@ def main(year, doc=None):
                  "  Test:       add  -events 1000\n  Everything: add  -where batch\n"
                  "  Really run it here:  add  -force" % (total, words(total / SPEED)))
 
-    if space is not None and gb > 0.9 * space and not args.force:
-        sys.exit("\nSTOPPED: the output needs about %.0f GB and %.0f GB are free on EOS.\n"
-                 "  Comment out some samples in %s, or add  -force" % (gb, space, near(args.samples)))
+    if space is not None and gb + coming > 0.9 * space and not args.force:
+        sys.exit("\nSTOPPED: the output needs about %.0f GB%s and %.0f GB are free on EOS.\n"
+                 "  Make the trees of finished Nano files and delete those, use a smaller  -block,  or add  -force" % (
+                     gb, ", the jobs in the queue %.0f GB more" % coming if coming >= 1 else "", space))
 
     workdir = os.path.join(args.workdir, run_name)
     os.makedirs(workdir)
