@@ -21,10 +21,8 @@ JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shor
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
-# s per event on an average core: reading and the early cuts, and all the rest for the events that pass them.
-# 0.26 is the 2017 signal on batch; 0.04 is an estimate, to be replaced by the first CRAB test.
-READ, FULL = 0.04, 0.26
-SITES = {"cern": "T3_CH_CERNBOX", "ihep": "T2_CN_Beijing"}
+FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
+LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
 FOLDER = {"cern": "tt1lWcb_Nano", "ihep": "Antonis_tt1lWcb"}
 
 # CRAB runs this in the CMSSW environment. It must end with code 0: CRAB takes errors from FrameworkJobReport.xml.
@@ -129,40 +127,47 @@ config.Site.storageSite = %(site)r
 """
 
 
-def seconds_per_event(name, skim):
-    """Estimated core seconds per event read; the fraction that reaches GloParT is about 0.04 + 2 x the final one."""
-    if skim == "none":
-        return FULL
-    if re.match("ST_tW_.*inclusiveDecays", name):   # no lepton cut there
-        return READ + FULL * 0.5
-    kept = next(x for pattern, x in core.KEPT if re.match(pattern, name))
-    return READ + FULL * min(1.0, 0.04 + 2 * kept)
-
-
 def plan(sample, args):
     """What one CRAB task will do."""
     whole = sum(f["events"] for f in sample["files"])
     events = min(args.events or whole, whole)
-    seconds = seconds_per_event(sample["name"], args.skim)
+    seconds = FULL * core.event_cost(sample["name"], args)
     per_job = args.events_per_job or int(JOB_HOURS * 3600 / seconds)
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
     per_job = max(per_job, -(-events // MAX_JOBS))
     task = {"sample": sample["name"], "events": events, "lfn": "", "output": sample["name"]}
-    return {"name": sample["name"], "primary": sample["primary"], "dataset": sample["dataset"], "events": events, "whole": whole,
+    return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole,
             "per_job": per_job, "jobs": -(-events // per_job), "hours": events * seconds / 3600,
             "minutes": int(min(1250, max(180, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
 
-def in_cmssw(args, lines, folder):
-    """Run shell lines in the CMSSW environment of the el7 container; returns their output."""
+def in_cmssw(args, lines, folder, ask=False):
+    """Run shell lines in the CMSSW environment of the el7 container. Returns their output or, with ask (the user
+    can type an answer in the terminal), the exit code."""
     script = os.path.join(folder, "crab_commands.sh")
     with open(script, "w") as f:
         f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
                 "eval \"$(scramv1 runtime -sh)\"\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
-    p = subprocess.run([core.CONTAINER, "--command-to-run", "/bin/bash", script], stdout=subprocess.PIPE,
+    command = [core.CONTAINER, "--command-to-run", "/bin/bash", script]
+    if ask:
+        return subprocess.call(command)
+    p = subprocess.run(command, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace")
     return p.stdout
+
+
+def crab_login(args, folder):
+    """CRAB's server needs a credential of the user on myproxy.cern.ch. About once a month this asks for the passphrase of
+    the grid certificate, in the terminal; the passphrase goes only to the grid tools."""
+    stamp = os.path.join(args.workdir, "crab_login.txt")
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < LOGIN_DAYS * 86400:
+        return
+    print("CRAB login, needed about once a month: type the passphrase of your grid certificate if asked.", flush=True)
+    if in_cmssw(args, ["%s createmyproxy --days 30" % CRAB], folder, ask=True) != 0:
+        sys.exit("CRAB login FAILED. Nothing was submitted.")
+    with open(stamp, "w") as f:
+        f.write("last crab createmyproxy: %s\n" % time.strftime("%Y-%m-%d %H:%M"))
 
 
 def write_files(samples, plans, is_data, year, args, workdir):
@@ -190,8 +195,8 @@ def write_files(samples, plans, is_data, year, args, workdir):
         os.makedirs(folder)
         pset, script = os.path.join(folder, "nano.py"), os.path.join(folder, "job.sh")
         with open(pset, "w") as f:
-            # CRAB sets the input files itself. The skim only needs the name of the sample, after OVERRIDES has run.
-            named = "import os as _os\n_os.environ['A1_INPUT'] = '/%s/'\n" % p["primary"]
+            # CRAB sets the input files itself. The skim only needs the year and the sample, after OVERRIDES has run.
+            named = "import os as _os\n_os.environ['A1_INPUT'] = '/store/any/%s/%s/'\n" % (p["campaign"], p["primary"])
             skim = core.PRESELECT if args.skim != "none" else ""
             if skim and text.count(skim) != 1:
                 sys.exit("\nunexpected cmsRun configuration, cannot prepare it for CRAB")
@@ -239,6 +244,7 @@ def run(samples, is_data, year, args, steps):
     if not args.submit:
         print("NOTHING SUBMITTED. The same command with  -submit  sends the jobs.")
         return
+    crab_login(args, workdir)
     for p in plans:
         steps.begin("Submit %s" % p["name"])
         log = in_cmssw(args, ["%s submit -c '%s' --proxy '%s'" % (CRAB, p["config"], args.proxy)], workdir)
