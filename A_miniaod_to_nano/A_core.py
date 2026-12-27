@@ -992,8 +992,8 @@ requirements = %s
 +MaxRuntime = %d
 max_retries = 2
 # A job that crawls (3 times its expected time, less than 20%% CPU) starts once more, on another node.
-periodic_hold = JobStatus == 2 && NumJobStarts < 2 && time() - JobCurrentStartDate > %d && RemoteUserCpu + RemoteSysCpu < 0.2 * (time() - JobCurrentStartDate)
-periodic_hold_reason = "A1: this job crawls"
+periodic_hold = JobStatus == 2 && (isUndefined(NumHolds) || NumHolds == 0) && time() - JobCurrentStartDate > %d && RemoteUserCpu + RemoteSysCpu < 0.2 * (time() - JobCurrentStartDate)
+periodic_hold_reason = "A1: this job crawls, it starts again on another node by itself"
 periodic_release = HoldReasonCode == 3 && time() - EnteredCurrentStatus > 60
 %soutput = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
