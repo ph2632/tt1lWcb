@@ -34,7 +34,7 @@ SPEED_BATCH = 5.5     # events/s, mean of 77 batch jobs, 26 Dec 2026
 MEMORY = 3000         # MB per core; CERN batch reserves one more core for each further 3 GB
 OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output check
 # 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
-NANO = {("slim", "all"): (2.2, 1100, 769), ("slim", "selected"): (1.8, 1100, 490),
+NANO = {("slim", "all"): (2.4, 2700, 769), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
 WIDTH = 100
 TAILS = 10             # live logs read per refresh of -status
@@ -207,6 +207,24 @@ def count(path):
             generated += entry.genEventCount
     return f.Get("Events").GetEntries(), generated
 
+def take_out_configuration(files):
+    # ParameterSets, 2.4 MB, is the cmsRun configuration. haddnano.py would keep one per piece.
+    import ROOT
+    for name in files:
+        f = ROOT.TFile.Open(name, "UPDATE")
+        f.Delete("ParameterSets;*")
+        f.Close()
+
+def put_configuration(source, target):
+    import ROOT
+    fin = ROOT.TFile.Open(source)
+    tree = fin.Get("ParameterSets")
+    if tree:
+        fout = ROOT.TFile.Open(target, "UPDATE")
+        tree.CloneTree(-1, "fast").Write()
+        fout.Close()
+    fin.Close()
+
 def merge(piece, final, events):
     stem, total = re.match(r"(.*)_\d+_of_(\d+)\.root$", piece).groups()
     pieces = ["%s_%d_of_%s.root" % (stem, n, total) for n in range(1, int(total) + 1)]
@@ -228,10 +246,13 @@ def merge(piece, final, events):
             local.append("piece_%d.root" % n)
             subprocess.check_call(["xrdcp", "-s", "-f", p, local[-1]] if split(p)[0] else ["cp", p, local[-1]])
         parts = [count(p) for p in local]
+        subprocess.check_call(["cp", local[0], "first.root"])
+        take_out_configuration(local)
         with open("merge.log", "w") as log:
             code = subprocess.call([sys.executable, HADDNANO, "merged.root"] + local, stdout=log, stderr=subprocess.STDOUT)
         if code != 0:
             sys.exit("haddnano.py failed:\n" + open("merge.log").read()[-3000:])
+        put_configuration("first.root", "merged.root")
         found, wanted = count("merged.root"), (sum(p[0] for p in parts), sum(p[1] for p in parts))
         if found != wanted or found[0] != events:
             sys.exit("merged file has (events, generated) %s, pieces %s, expected %d events" % (found, wanted, events))
