@@ -70,11 +70,12 @@ MAX_AT_ONCE = 3000     # and at most; the scheduler of one lxplus user runs abou
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 # The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
-READERS_PER_SITE = {"T1": 600, "T2": 300, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time
+READERS_PER_SITE = {"T1": 300, "T2": 150, "T2_ES_CIEMAT": 300}   # jobs that read from one site at the same time; with 600 at FNAL they waited 80% of the time
 # Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
 DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
  T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
  T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt""".split()   # Wisconsin refuses the xrootd client of CMSSW, Pisa is slow or does not answer, DESY is slow
+MAX_TOGETHER = 5000    # jobs of all runs together, when -status raises the number of jobs at once
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
 OPENS_PER_S = 1.0      # the first jobs open their input spread over this rate at each site, at most MAX_DELAY
 MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones start one by one
@@ -781,12 +782,51 @@ def readers_now(args):
     return readers
 
 
+def site_limit(site):
+    return READERS_PER_SITE.get(site, READERS_PER_SITE["T1" if site.startswith("T1") else "T2"])
+
+
+def raise_limits(runs):
+    """The number of jobs at once is chosen when a run is submitted. When other runs have ended since then, give
+    their places at the sites to the runs [(folder, log, tasks)] that still wait, the oldest first. Returns lines."""
+    waiting, room = [], {}
+    for workdir, log, tasks in runs:
+        cluster = os.path.basename(log)[:-len(".log")]
+        left = [t for t, j in zip(tasks, job_states(log, len(tasks))) if j["state"] not in ("DONE", "FAILED", "REMOVED")]
+        if not left or "site" not in left[0]:
+            continue
+        try:
+            p = subprocess.run(["condor_q", "-factory", cluster, "-af", "JobMaterializeLimit"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        now = int(p.stdout) if p.stdout.strip().isdigit() else len(left)
+        share = {site: n / float(len(left)) for site, n in collections.Counter(t["site"] for t in left).items()}
+        for site, part in share.items():
+            room[site] = room.get(site, site_limit(site)) - part * min(now, len(left))
+        if now < len(left):
+            waiting.append((cluster, now, len(left), share))
+    lines, free = [], MAX_TOGETHER - sum(min(now, left) for _, now, left, _ in waiting)
+    for cluster, now, left, share in waiting:
+        more = int(min([left - now, free] + [room[site] / part for site, part in share.items()]))
+        if more < 0.1 * now:
+            continue
+        p = subprocess.run(["condor_qedit", cluster, "JobMaterializeLimit", str(now + more)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        if p.returncode == 0:
+            free -= more
+            for site, part in share.items():
+                room[site] -= part * more
+            lines.append("Cluster %s: up to %d jobs at once now, %d before" % (cluster, now + more, now))
+    return lines
+
+
 def choose_sites(files, samples, readers):
     """({MiniAOD file: site}, jobs that may read together). files: tasks of one MiniAOD file each. The files
     are spread over the sites with a full copy, so that no site gets more jobs than READERS_PER_SITE,
     earlier runs included."""
     def room(site):
-        return max(10.0, READERS_PER_SITE.get(site, READERS_PER_SITE["T1" if site.startswith("T1") else "T2"]) - readers[site])
+        return max(10.0, site_limit(site) - readers[site])
 
     copies = {}
     for x in samples:
@@ -1015,10 +1055,6 @@ rank = ifThenElse(isUndefined(HEPSPEC / TotalCpus), 0, HEPSPEC / TotalCpus)
 requirements = %s
 +MaxRuntime = %d
 max_retries = 2
-# A job that crawls (3 times its expected time, less than 20%% CPU) starts once more, on another node.
-periodic_hold = JobStatus == 2 && (isUndefined(NumHolds) || NumHolds == 0) && time() - JobCurrentStartDate > %d && RemoteUserCpu + RemoteSysCpu < 0.2 * (time() - JobCurrentStartDate)
-periodic_hold_reason = "A1: this job crawls, it starts again on another node by itself"
-periodic_release = HoldReasonCode == 3 && time() - EnteredCurrentStatus > 60
 %soutput = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
@@ -1028,7 +1064,6 @@ queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tas
             args.threads, MEMORY * args.threads,
             " && ".join(['(Machine != "%s")' % x for x in SLOW_NODES] + [
                 '(isUndefined(MY.LastRemoteHost) || TARGET.Machine != split(MY.LastRemoteHost, "@")[1])']), args.hours * 3600,
-            max(1200, 3 * (START_UP + max(cost([t], args) for t in tasks) / SPEED_BATCH) + MAX_DELAY),
             "max_materialize = %d\n" % together if len(tasks) > together else ""))
     steps.done("done, software package %s" % ("made" if new else "reused"))
     cluster = None
@@ -1275,6 +1310,9 @@ def show_status(runs, every):
         for workdir, log, tasks in runs:
             merge_leftovers(workdir, tasks)
 
+    raised = raise_limits(runs)
+    if raised:
+        print("\n".join(raised))
     lines, ended = look()
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
