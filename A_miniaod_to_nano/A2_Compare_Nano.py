@@ -50,7 +50,8 @@ def find_reference(ours):
         primary, processed = d.split("/")[-2:]
         if primary.endswith("_old"):   # superseded copy next to the 2017 signal
             continue
-        if m.group(1) in (short_name(primary), short_name(primary) + "_" + processed.split("-")[0]):
+        if m.group(1) in (short_name(primary), short_name(primary) + "_" + processed.split("-")[0],
+                          short_name(primary) + "".join(re.findall(r"_ext\d+", processed)[:1])):
             found += glob.glob("%s/%s*.root" % (d, m.group(2)))
     if len(found) != 1:
         sys.exit("%d reference files found for %s; give the reference as second argument" % (len(found), ours))

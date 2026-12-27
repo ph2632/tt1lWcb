@@ -7,6 +7,7 @@ configuration that uses the same cmsRun configuration.
 """
 import argparse
 import collections
+import concurrent.futures
 import getpass
 import glob
 import hashlib
@@ -39,8 +40,15 @@ TAILS = 10             # live logs read per refresh of -status
 JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
 MAX_AT_ONCE = 1000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
+# The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
+# within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
+READERS_PER_SITE = 300 # jobs that read from one site at the same time
+JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file
+OPENS_PER_S = 1.0      # the jobs open their input spread over this rate, at most MAX_DELAY
+MAX_DELAY = 300        # s
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
-MAX_JOBS = 2500        # per run; also keeps the number of log files on AFS moderate
+MAX_JOBS = 2500        # files are not split further when a run has this many jobs
+MAX_SUBMIT = 10000     # jobs per run: more log files do not fit in one AFS folder
 START_UP = 90          # s per batch job: unpack the release, load conditions and the ParT model, copy
 SPEED_SLOW = 3.5       # events/s on the slow batch nodes, which decide when the last job ends
 
@@ -99,11 +107,18 @@ if [ -n "$FINAL" ] && python pieces.py have "$OUTPUT"; then
     exit
 fi
 [ -n "$CFG" ] || { echo "piece missing: $OUTPUT"; exit 1; }
+[ -z "$A1_DELAY" ] || sleep $((RANDOM % (A1_DELAY + 1)))
 echo "host $(hostname)  release $CMSSW_BASE  input $INPUT  first $SKIP  events $NEV"
 START=$(date +%s)
 A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" python -c '
-import resource, subprocess, sys
-code = subprocess.call(sys.argv[1:])
+import random, resource, subprocess, sys, time
+for left in (4, 3, 2, 1, 0):
+    code = subprocess.call(sys.argv[1:])
+    if code not in (84, 85) or not left:   # 84, 85: the input file cannot be opened or read
+        break
+    print("input not readable, waiting for another try")
+    sys.stdout.flush()
+    time.sleep(random.randint(30, 150))
 print("peak memory: %.0f MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0))
 sys.exit(code if code >= 0 else 128 - code)
 ' cmsRun -j fjr.xml "$CFG"
@@ -433,6 +448,59 @@ def file_ids(files):
     return {k: x[:8] if count[x[:8]] == 1 else x for k, x in stems.items()}
 
 
+def read_samples(path):
+    """Samples to produce: one per line, primary dataset name or full DAS name. The text after # is
+    a comment, so a line that starts with # is skipped."""
+    with open(path) as f:
+        names = [line.split("#")[0].strip() for line in f]
+    names = [n for n in names if n]
+    twice = [n for n, k in collections.Counter(names).items() if k > 1]
+    if twice or not names:
+        sys.exit("\n%s: %s" % (path, "listed twice: " + ", ".join(twice) if twice else "all samples are commented out"))
+    return names
+
+
+def look_up(text, year, args):
+    """What DAS knows about one sample, and where its Nano files go."""
+    dataset = pick_dataset(text, year)
+    every = list_files(dataset)
+    files = [f for f in every if not args.file or args.file in f["name"]]
+    if not files:
+        sys.exit("\nno file of %s matches '%s'" % (dataset, args.file))
+    primary, processed, tier = dataset.split("/")[1:]
+    campaign, conditions = processed.split("-", 1)
+    name, is_data = short_name(primary), tier == "MINIAOD"
+    if is_data:
+        name += "_" + campaign
+    extension = re.search(r"_ext\d+", processed)   # more events of the same process
+    return {"dataset": dataset, "is_data": is_data, "primary": primary, "campaign": campaign, "conditions": conditions,
+            "name": name + (extension.group(0) if extension else ""), "every": every, "files": files,
+            "ids": file_ids(every), "sites": list_sites(dataset),
+            "outdir": os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")}
+
+
+def free_space(folder):
+    """Free GB in the EOS home, None if it is not known."""
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    try:
+        return shutil.disk_usage(folder).free / 1e9
+    except OSError:
+        return None
+
+
+def in_queue(args):
+    """Nano files that the batch jobs of earlier runs are still making."""
+    busy = set()
+    for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
+        with open(os.path.join(os.path.dirname(os.path.dirname(log)), "tasks.json")) as f:
+            tasks = json.load(f)["tasks"]
+        for t, j in zip(tasks, job_states(log, len(tasks))):
+            if j["state"] not in ("DONE", "FAILED", "REMOVED"):
+                busy.add(t.get("final", t["output"]))
+    return busy
+
+
 def make_config(year, is_data, args, workdir):
     """Write the cmsRun configuration once, with cmsDriver.py inside the el7 container."""
     y = YEARS[year]
@@ -467,8 +535,9 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     return cfg
 
 
-def jobs_at_once(threads):
-    """(jobs expected to run together, free cores now): a tenth of the free cores of the batch system."""
+def jobs_at_once(threads, sites):
+    """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
+    more than the sites with the input can serve."""
     memory, free = MEMORY * threads, 0
     try:
         p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
@@ -479,7 +548,13 @@ def jobs_at_once(threads):
             free += min(int(cores) // threads, int(mb) // memory)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
-    return (min(MAX_AT_ONCE, max(50, free // 10)), free) if free else (JOBS_AT_ONCE, None)
+    limit = min(MAX_AT_ONCE, READERS_PER_SITE * max(1, sites))
+    return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
+
+
+def start_delay(jobs, together):
+    """The jobs open their input at a random time within this many seconds."""
+    return int(min(MAX_DELAY, min(jobs, together) / OPENS_PER_S))
 
 
 def split_size(events, together):
@@ -492,37 +567,41 @@ def split_size(events, together):
 
 def batch_minutes(events, jobs, longest, together):
     """Estimated minutes from the submission to the end of the last job."""
-    slowest = START_UP + longest / SPEED_SLOW
+    slowest = START_UP + longest / SPEED_SLOW + start_delay(jobs, together)
     if jobs > together:
         slowest += (events / SPEED_BATCH + jobs * START_UP) / together
     return (WAIT + slowest) / 60
 
 
-def make_tasks(files, args, outdir, sample, ids, pieces, together):
-    """List of tasks (input, first event, events, output, final). maxevents = -1 means the whole file.
-    There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
-    <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores before
-    .root for -part_scores selected. A batch run makes it in pieces of about equal size,
-    <final>_<n>_of_<pieces>.root in the folder pieces, and merges them."""
-    used, left = [], args.events
+def events_used(files, limit):
+    """[(file, events to use)] for the first limit events, None = all."""
+    used, left = [], limit
     for f in files:
         used.append((f, f["events"] if left is None else min(f["events"], left)))
         if left is not None:
             left -= used[-1][1]
             if left <= 0:
                 break
-    step = args.events_per_job
-    if args.where == "batch" and step is None:
-        step = split_size(sum(n for _, n in used), together)
+    return used
+
+
+def make_tasks(sample, args, pieces, step, skip):
+    """List of tasks (input, first event, events, output, final). maxevents = -1 means the whole file.
+    There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
+    <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores before
+    .root for -part_scores selected. Those in skip are left out. A batch run makes each in pieces of
+    about step events (0 = one piece, never more than JOBS_PER_FILE), <final>_<n>_of_<pieces>.root in the folder pieces, and merges them."""
     tasks = []
-    for f, total in used:
-        name = "%s_%s%s%s" % (sample, ids[f["name"]], "" if total == f["events"] else "_ev1-%d" % total,
+    for f, total in events_used(sample["files"], args.events):
+        name = "%s_%s%s%s" % (sample["name"], sample["ids"][f["name"]], "" if total == f["events"] else "_ev1-%d" % total,
                               "" if args.part_scores == "all" else "_37scores")
-        jobs = -(-total // step) if step and args.where == "batch" else 1
+        final = os.path.join(sample["outdir"], name + ".root")
+        if final in skip:
+            continue
+        jobs = min(JOBS_PER_FILE, -(-total // step)) if step else 1
         for n in range(jobs):
             first, end = total * n // jobs, total * (n + 1) // jobs
-            final = os.path.join(outdir, name + ".root")
-            tasks.append({"input": f["name"] if ":" in f["name"] else REDIRECTOR + f["name"],
+            tasks.append({"sample": sample["name"], "input": f["name"] if ":" in f["name"] else REDIRECTOR + f["name"],
                           "first": first, "events": end - first,
                           "maxevents": -1 if end - first == f["events"] else end - first,
                           "output": os.path.join(pieces, "%s_%d_of_%d.root" % (name, n + 1, jobs))
@@ -591,7 +670,7 @@ def pack_release(args, workdir):
     return sandbox, True
 
 
-def submit_batch(tasks, cfg, worker, args, workdir, steps):
+def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
     if not workdir.startswith("/afs/"):
         sys.exit("\nHTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
     sandbox, new = pack_release(args, workdir)
@@ -609,7 +688,7 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps):
         f.write("""universe = vanilla
 executable = %s
 arguments = %s $(minifile) $(firstevent) $(nevents) $(nanofile) %d $(mergedfile) $(mergedevents)
-environment = "SANDBOX=%s A1_REPORT=200"
+environment = "SANDBOX=%s A1_REPORT=%d A1_DELAY=%d"
 transfer_input_files = %s
 transfer_output_files = ""
 should_transfer_files = YES
@@ -621,12 +700,13 @@ request_memory = %d
 rank = ifThenElse(isUndefined(HEPSPEC / TotalCpus), 0, HEPSPEC / TotalCpus)
 +MaxRuntime = %d
 max_retries = 2
-output = log/$(ClusterId).$(ProcId).out
+%soutput = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
-""" % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), cfg, args.proxy,
-            args.threads, MEMORY * args.threads, args.hours * 3600))
+""" % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50), start_delay(len(tasks), together), cfg, args.proxy,
+            args.threads, MEMORY * args.threads, args.hours * 3600,
+            "max_materialize = %d\n" % together if len(tasks) > together else ""))
     steps.done("done, software package %s" % ("made" if new else "reused"))
     cluster = None
     if args.submit:
@@ -775,6 +855,17 @@ def status_lines(workdir, log, tasks, readings, name=True):
         bottom += ", %d/%d files ready" % (merged, len(groups))
     if not answered:
         bottom += "   (from the job log, condor_q does not answer)"
+    lines = []
+    for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
+        mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
+        ready = [all(jobs[n]["state"] == "DONE" for n in x) for x in groups.values() if tasks[x[0]].get("sample") == name]
+        events = sum(tasks[n]["events"] if jobs[n]["state"] == "DONE" else now.get(n, 0) for n in mine)
+        states = collections.Counter(jobs[n]["state"] for n in mine)
+        lines.append("%-44s %5.1f%%  %d/%d files  %s" % (
+            name, 100.0 * events / sum(tasks[n]["events"] for n in mine), sum(ready), len(ready),
+            "" if states["DONE"] == len(mine) else ", ".join("%d %s" % (k, x) for x, k in states.items() if x != "DONE")))
+    if len(lines) > 1:
+        top += table_lines([("Samples", lines)])
     lines = []
     for n, (t, j) in enumerate(zip(tasks, jobs)):
         if len(tasks) > 10 and j["state"] not in ("FAILED", "HELD"):
@@ -955,15 +1046,17 @@ def parse(year, doc):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
-    ap.add_argument("-events", type=int, metavar="N", help="total number of events (default: all)")
+    ap.add_argument("-events", type=int, metavar="N", help="number of events of each sample (default: all)")
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
     ap.add_argument("-watch", type=float, default=15, metavar="S",
                     help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 15)")
-    ap.add_argument("-sample", default="TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8",
-                    help="primary dataset name or full DAS name (default: the signal)")
+    ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
+    ap.add_argument("-samples", metavar="FILE", default=os.path.join(here, "A1_samples_%s.txt" % year),
+                    help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % year)
+    ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
     ap.add_argument("-file", metavar="TEXT", help="use only MiniAOD files whose name contains TEXT")
     ap.add_argument("-part_scores", choices=["selected", "all"], default="all",
                     help="store all 316 GloParT v2 scores (default) or the 37 that Youpeng stores")
@@ -972,7 +1065,7 @@ def parse(year, doc):
     ap.add_argument("-tag", default="", help="extra output folder, to keep a second version (default: none)")
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, help="batch: maximum run time per job (default: from its events)")
-    ap.add_argument("-force", action="store_true", help="local: allow more than %d events" % LOCAL_LIMIT)
+    ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
     ap.add_argument("-outbase", default=eos + "/tt1lWcb_Nano", help="where the Nano files go")
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
@@ -1000,88 +1093,140 @@ def main(year, doc=None):
     os.environ["X509_USER_PROXY"] = args.proxy
     print(banner("Grid proxy OK, valid for %.0f h" % hours), flush=True)
 
-    dataset = pick_dataset(args.sample, year)
-    is_data = dataset.endswith("/MINIAOD")
-    every = list_files(dataset)
-    files = [f for f in every if not args.file or args.file in f["name"]]
-    if not files:
-        sys.exit("\nno file matches '%s'" % args.file)
-    primary, processed, _ = dataset.split("/")[1:]
-    campaign, conditions = processed.split("-", 1)
-    sample = short_name(primary)
-    if is_data:
-        sample += "_" + campaign
-    outdir = os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")
-    ids = file_ids(every)
-    run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
-    together, free = jobs_at_once(args.threads) if args.where == "batch" else (1, None)
-    tasks = make_tasks(files, args, outdir, sample, ids, os.path.join(args.outbase, "pieces", run_name), together)
-    outputs = list(finals(tasks))
-    longest = max(t["events"] for t in tasks)
-    args.hours = args.hours or int(4 * longest / SPEED_SLOW / 3600) + 1
-    total = sum(t["events"] for t in tasks)
-    sites = list_sites(dataset)
+    names = [args.sample] if args.sample else read_samples(args.samples)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        samples = list(pool.map(lambda n: look_up(n, year, args), names))
+    is_data = samples[0]["is_data"]
+    if any(x["is_data"] != is_data for x in samples):
+        sys.exit("\nData and MC need different configurations: run them separately")
+    if len({(x["outdir"], x["name"]) for x in samples}) < len(samples):
+        sys.exit("\nTwo of the samples would get the same output names")
+    if args.where == "grid" and len(samples) > 1:
+        sys.exit("\nThe grid takes one sample at a time: choose it with -sample")
 
-    gb = sum(f["size"] for f in every) / 1e9
-    inputs = sorted({t["input"] for t in tasks})
+    run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
+    pieces = os.path.join(args.outbase, "pieces", run_name)
+    planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
+    outputs = [t["final"] for p in planned for t in p]
+    exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
+    together, free, step = 1, None, 0
+    if args.where == "batch":
+        busy = in_queue(args) & set(outputs)
+        skip = busy if args.redo else busy | exist
+        together, free = jobs_at_once(args.threads, len({name for x in samples for name, _, ok in x["sites"] if ok}))
+        step = args.events_per_job
+        if step is None:
+            step = split_size(sum(t["events"] for p in planned for t in p if t["final"] not in skip), together)
+        planned = [make_tasks(x, args, pieces, step, skip) for x in samples]
+    tasks = [t for p in planned for t in p]
+    if not tasks:
+        sys.exit("\nNothing to do: of the %d Nano files, %d exist and %d are being made by earlier jobs.\n"
+                 "To make the existing ones again: add  -redo" % (len(outputs), len(exist), len(busy)))
+    if args.where == "batch" and len(tasks) > MAX_SUBMIT:
+        sys.exit("\nSTOPPED: %d jobs, but one run can have %d. Comment out some samples in %s and run them\n"
+                 "after these, or use more events per job." % (len(tasks), MAX_SUBMIT, near(args.samples)))
+    outputs = list(finals(tasks))
+    exist &= set(outputs)
+    longest = max(t["events"] for t in tasks)
+    args.hours = args.hours or int(4 * longest / SPEED_SLOW / 3600) + 2
+    total = sum(t["events"] for t in tasks)
     scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
-    full = ["%s (all files)" % name for name, n, ok in sites if ok]
-    part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
-    if len(part) > 4:
-        part = part[:4] + ["%d more sites" % (len(part) - 4)]
-    index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
-    used = [every[index[name] - 1] for name in inputs]
-    used_gb, used_events = sum(f["size"] for f in used) / 1e9, sum(f["events"] for f in used)
-    mb = (KB_PER_EVENT[args.part_scores] * total + KB_PER_FILE * len(outputs)) / 1e3
+
+    def output_gb(p):
+        return (KB_PER_EVENT[args.part_scores] * sum(t["events"] for t in p) + KB_PER_FILE * len(finals(p))) / 1e6
+
     if args.where == "local":
         eta = OVERHEAD + total / SPEED
         eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     elif args.where == "batch":
-        eta = "%.0f min from submission to the last job, if %d jobs run at once" % (
-            batch_minutes(total, len(tasks), longest, together), min(len(tasks), together))
+        minutes = batch_minutes(total, len(tasks), longest, together)
+        eta = "%s from submission to the last job, if %d jobs run at once" % (
+            "%.0f min" % minutes if minutes < 120 else "%.0f h" % (minutes / 60), min(len(tasks), together))
     else:
         eta = "%.0f hours of CPU in total" % (total / SPEED_BATCH / 3600)
-    whole = sum(f["events"] for f in every)
+    whole = sum(f["events"] for x in samples for f in x["every"])
     percent = 100.0 * total / whole
     share = "%d of %s events (%s%%)" % (
         total, events_text(whole), "%.0f" % percent if percent >= 10 else "%.2g" % percent)
-    others = other_outputs(tasks, outdir, sample, ids) if args.where != "grid" else []
-    exist = sum(map(os.path.exists, outputs)) if args.where != "grid" else 0
+    others = []
+    if args.where != "grid":
+        for x, p in zip(samples, planned):
+            others += other_outputs(p, x["outdir"], x["name"], x["ids"])
+
     print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
-    table([
-         ("Release", RELEASE),
-         ("Sample", "%s   (choose with -sample)" % primary),
-         ("Campaign", campaign),
-         ("Conditions", conditions),
-         ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
-         ("This run", "%s, %d of %d files (%.2f GB each, %.0f GB in total)" % (
-             share, len(inputs), len(every), gb / len(every), gb)),
-         ("Input file", "%d/%d: %s%s" % (index[inputs[0]], len(every), os.path.basename(inputs[0]),
-                                         "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1))),
-         ("Input size", "%.2f GB, %.0f kB per event%s" % (used_gb, 1e6 * used_gb / used_events, "" if used_events == total else
-             "; %s %d events, this run uses %d" % ("the file has" if len(inputs) == 1 else
-                                                  "these %d files have" % len(inputs), used_events, total))),
-         ("Read through", REDIRECTOR),
-         ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores)),
-    ] + ([] if args.where == "grid" else [
-        ("Output folder", outdir + "/"),
-        ("Output file", "%s%s" % (os.path.basename(outputs[0]),
-                                  "" if len(outputs) == 1 else " and %d more, one per input file" % (len(outputs) - 1))),
-        ("Output size", "about %s" % ("%.0f MB" % mb if mb < 1000 else "%.1f GB" % (mb / 1e3)))])
-        + ([("Batch now", "%s free cores" % (free if free else "unknown number of")),
-            ("Jobs", "%d jobs of %s%d events%s; pieces are merged, then removed" % (
-                len(tasks), "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
-                "" if args.events_per_job is not None else " (split for the shortest run)"))]
-           if args.where == "batch" else [])
-        + ([("Warning", "%d of %d output files exist and will be replaced" % (exist, len(outputs)))] if exist else [])
-        + ([("Warning", ["%d file%s from another split of the same MiniAOD in this folder: do not use both," % (
-                len(others), "" if len(others) == 1 else "s"),
-                         "the same events may count twice (%s%s)" % (others[0], "" if len(others) == 1 else ", ...")])] if others else []))
+    first = samples[0]
+    outdir = first["outdir"]
+    rows = [("Release", RELEASE)]
+    if len(samples) == 1:
+        every, sites = first["every"], first["sites"]
+        gb = sum(f["size"] for f in every) / 1e9
+        inputs = sorted({t["input"] for t in tasks})
+        full = ["%s (all files)" % name for name, n, ok in sites if ok]
+        part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
+        if len(part) > 4:
+            part = part[:4] + ["%d more sites" % (len(part) - 4)]
+        index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
+        used = [every[index[name] - 1] for name in inputs]
+        used_gb, used_events = sum(f["size"] for f in used) / 1e9, sum(f["events"] for f in used)
+        rows += [
+            ("Sample", first["primary"]),
+            ("Campaign", first["campaign"]),
+            ("Conditions", first["conditions"]),
+            ("On disk at", [", ".join(full) or "no site has all files"] + (["partly: " + ", ".join(part)] if part else [])),
+            ("This run", "%s, %d of %d files (%.2f GB each, %.0f GB in total)" % (
+                share, len(inputs), len(every), gb / len(every), gb)),
+            ("Input file", "%d/%d: %s%s" % (index[inputs[0]], len(every), os.path.basename(inputs[0]),
+                                            "" if len(inputs) == 1 else " and %d more" % (len(inputs) - 1))),
+            ("Input size", "%.2f GB, %.0f kB per event%s" % (
+                used_gb, 1e6 * used_gb / used_events, "" if used_events == total else
+                "; %s %d events, this run uses %d" % ("the file has" if len(inputs) == 1 else
+                                                     "these %d files have" % len(inputs), used_events, total)))]
+    else:
+        lines = ["%-44s %8s %7s %7s %6s %7s" % ("", "events", "files", "to make", "jobs", "GB")]
+        for x, p in zip(samples, planned):
+            lines.append("%-44s %8s %7d %7d %6d %7.1f%s" % (
+                x["name"][:44], events_text(sum(f["events"] for f in x["every"])), len(x["every"]), len(finals(p)), len(p),
+                output_gb(p), "" if any(ok for _, _, ok in x["sites"]) else "  not all on disk"))
+        lines.append("%-44s %8s %7d %7d %6d %7.1f" % (
+            "all %d samples" % len(samples), events_text(whole), sum(len(x["every"]) for x in samples), len(outputs), len(tasks),
+            output_gb(tasks)))
+        rows += [("Samples", lines), ("This run", share)]
+    rows += [("Read through", REDIRECTOR),
+             ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % BRANCHES_MC[args.part_scores], scores))]
+    gb = output_gb(tasks)
+    space = None
+    if args.where != "grid":
+        rows += [("Output folder", outdir + "/"),
+                 ("Output file", "%s%s" % (os.path.basename(outputs[0]), "" if len(outputs) == 1 else
+                                           " and %d more, one per input file" % (len(outputs) - 1))),
+                 ("Output size", "about %s" % ("%.0f MB" % (1e3 * gb) if gb < 1 else "%.1f GB" % gb))]
+        space = free_space(args.outbase)
+        if space is not None:
+            rows[-1] = ("Output size", rows[-1][1] + ", free on EOS: %.0f GB" % space)
+    if args.where == "batch":
+        rows += [("Batch now", "%s free cores" % (free if free else "unknown number of")),
+                 ("Jobs", "%d jobs of %s%d events%s; pieces are merged, then removed" % (
+                     len(tasks), "" if longest == min(t["events"] for t in tasks) else "up to ", longest,
+                     "" if args.events_per_job is not None else " (split for the shortest run)"))]
+        if len(skip):
+            rows.append(("Skipped", "%d Nano files that exist%s" % (
+                len(skip - busy), " and %d that earlier jobs are making" % len(busy) if busy else "")))
+    if exist:
+        rows.append(("Warning", "%d of %d output files exist and will be replaced" % (len(exist), len(outputs))))
+    if others:
+        rows.append(("Warning", ["%d file%s from another split of the same MiniAOD in this folder: do not use both," % (
+            len(others), "" if len(others) == 1 else "s"),
+            "the same events may count twice (%s%s)" % (others[0], "" if len(others) == 1 else ", ...")]))
+    table(rows)
     print(banner("ETA  ~ " + eta), flush=True)
     if args.where == "local" and total > LOCAL_LIMIT and not args.force:
         sys.exit("\nSTOPPED: %d events would take about %s here on lxplus, which is shared.\n"
                  "  Test:       add  -events 1000\n  Everything: add  -where batch\n"
                  "  Really run it here:  add  -force" % (total, words(total / SPEED)))
+
+    if space is not None and gb > 0.9 * space and not args.force:
+        sys.exit("\nSTOPPED: the output needs about %.0f GB and %.0f GB are free on EOS.\n"
+                 "  Comment out some samples in %s, or add  -force" % (gb, space, near(args.samples)))
 
     workdir = os.path.join(args.workdir, run_name)
     os.makedirs(workdir)
@@ -1089,12 +1234,12 @@ def main(year, doc=None):
     steps.begin("Write the cmsRun configuration")
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
-        json.dump({"dataset": dataset, "started": steps.start, "options": vars(args), "tasks": tasks}, f, indent=1)
+        json.dump({"dataset": ", ".join(x["dataset"] for x in samples), "started": steps.start, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
     if args.where == "grid":
         steps.begin("Write the CRAB configuration")
-        write_crab(dataset, is_data, cfg, args, workdir, year, steps)
+        write_crab(first["dataset"], is_data, cfg, args, workdir, year, steps)
         return
     if not args.tag:
         link_output(outdir, "Nano_%s_%s" % (year, "Data" if is_data else "MC"))
@@ -1106,7 +1251,7 @@ def main(year, doc=None):
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
-        rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps)
+        rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps, together)
         table(rows)
         if cluster and args.watch and sys.stdout.isatty():
             show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch, name=False)
