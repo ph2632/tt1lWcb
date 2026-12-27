@@ -1380,8 +1380,9 @@ def parse(year, doc):
                     help="stepB = batch: keep only events that can be used in step B (cuts in skim_core.py), and only its variables; "
                          "lepton = only the loose lepton cut before GloParT (A_skim.py); none = all events. The sums of weights "
                          "are always those of all events. Default: stepB on batch if B1_branches_<year>.txt exists, else none")
-    ap.add_argument("-store", choices=["cern", "ihep"], default="cern",
-                    help="batch: where the Nano files go, your EOS at CERN (default) or IHEP, " + os.path.basename(IHEP))
+    ap.add_argument("-store", choices=["cern", "cms", "ihep"],
+                    help="where the Nano files go: cern = /eos/user (default), cms = /eos/cms/store/user (grid only, and its "
+                         "default for 2016 and 2018), ihep = IHEP (batch only)")
     ap.add_argument("-block", type=float, metavar="GB",
                     help="batch: make at most this much Nano in one run, 0 = no limit (default 200, for -store ihep 1000)")
     ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
@@ -1418,8 +1419,9 @@ def parse(year, doc):
             os.path.abspath(__file__)), "B1_branches_%s.txt" % (year or args.year))) else "none"
     if args.skim == "stepB" and args.where == "local":
         ap.error("-skim stepB works only with -where batch or grid")
-    if args.store == "ihep" and args.where == "local":
-        ap.error("-store ihep works only with -where batch or grid")
+    args.store = args.store or ("cms" if args.where == "grid" and year != "2017" else "cern")
+    if args.store == "ihep" and args.where != "batch" or args.store == "cms" and args.where != "grid":
+        ap.error("-store ihep works only with -where batch, -store cms only with -where grid")
     if args.block is None:
         args.block = 1000 if args.store == "ihep" else 200
     args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files

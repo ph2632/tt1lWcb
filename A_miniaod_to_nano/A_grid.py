@@ -22,9 +22,9 @@ MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 FULL = 0.20             # s per fully processed event on an average core: twice the time on lxplus, 27 Dec 2026
-SITES = {"cern": "T3_CH_CERNBOX", "ihep": "T2_CN_Beijing"}
+# /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
+SITES = {"cern": "T3_CH_CERNBOX", "cms": "T2_CH_CERN"}
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
-FOLDER = {"cern": "tt1lWcb_Nano", "ihep": "Antonis_tt1lWcb"}
 
 # CRAB runs this in the CMSSW environment. It must end with code 0: CRAB takes errors from FrameworkJobReport.xml.
 JOB = r"""#!/bin/bash
@@ -189,7 +189,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
     with open(core.make_config(year, is_data, args, workdir)) as f:
         text = f.read()
     stamp = re.sub(r"\D", "", os.path.basename(workdir)[len(year):])   # date and time of the run
-    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), FOLDER[args.store], "test/" + args.tag if args.tag else "",
+    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), "tt1lWcb_Nano", "test/" + args.tag if args.tag else "",
                                year, "Data" if is_data else "MC") if x)
     for p in plans:
         folder = os.path.join(workdir, p["name"])
