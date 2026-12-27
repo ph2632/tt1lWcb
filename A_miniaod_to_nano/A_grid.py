@@ -367,7 +367,7 @@ def show_status(runs, args):
                     text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                     with open(os.path.join(workdir, "submit.log"), "a") as f:
                         f.write(text)
-                    line += "   sent again" if re.search(r"resubmi\w+ request (was )?(successfully )?sent", text, re.I) else (
+                    line += "   sent again" if "Please use ' crab status '" in text else (
                         "   RESUBMIT FAILED: %s" % " ".join(text.splitlines()[-2:]))
                 else:
                     line += "   to repeat them: -status -resubmit -sample %s" % p["name"]
