@@ -585,10 +585,14 @@ def full_names(words, listed):
     commas or spaces."""
     known = {}
     with open(listed) as f:
-        for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+|/\w+/Run\d+[/\w-]+)", f.read(), re.M):
+        text = f.read()
+        for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+|/\w+/Run\d+[/\w-]+)", text, re.M):
             run = re.match(r"/(\w+)/(Run\d+\w)", name)   # data: SingleMuon_Run2017B
             known.setdefault("_".join(run.groups()) if run else short_name(
                 name.split("/")[1] if name.startswith("/") else name), []).append(name)
+    for word, several in known.items():   # versions of one sample: the one without a # counts
+        active = [x for x in several if re.search(r"^\s*%s(\s|$)" % re.escape(x), text, re.M)]
+        known[word] = active if len(active) == 1 else several
     names = []
     for word in re.split(r"[\s,\[\]]+", " ".join(words)):
         if not word:
