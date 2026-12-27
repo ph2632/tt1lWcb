@@ -5,22 +5,31 @@ PRESELECT is appended to the cmsRun configuration. The sums over ALL events stay
 from __future__ import print_function
 import sys
 
-# Loose on purpose: every lepton that step B can select passes. Step B applies the real cuts.
-MUON = "pt > 18 && abs(eta) < 2.5 && isLooseMuon"
-# pt of the electron is the one before the energy calibration, which can differ much from Electron_pt: with pt > 20,
-# 15 of 902,244 signal events of step B were missed, with pt > 15 none (60 files, 27 Dec 2026).
-ELECTRON = "pt > 15 && abs(eta) < 2.6 && (electronID('mvaEleID-Fall17-iso-V2-wpLoose') || electronID('mvaEleID-Fall17-iso-V2-wp80'))"
-# at least 1 AK8 and 3 AK4 jets, before the corrections are applied again: well below the 150 and 15 of step B
-AK8, N_AK8 = "pt > 120 && abs(eta) < 2.6", 1
+# Close to the cuts of step B (skim_core.py: e pt > 25, mu pt > 24, |eta| < 2.4, relative isolation < 0.4), but looser.
+MUON = ("pt > 23 && abs(eta) < 2.5 && isLooseMuon && (pfIsolationR04().sumChargedHadronPt + max(pfIsolationR04()"
+        ".sumNeutralHadronEt + pfIsolationR04().sumPhotonEt - pfIsolationR04().sumPUPt/2, 0.0))/pt < 0.45")
+# The Nano has the calibrated electron pt, which can differ much from pt in MiniAOD: with pt > 20, 15 of 902,244 signal
+# events of step B were missed (60 files, 27 Dec 2026).
+ELECTRON = ("pt * userFloat('ecalTrkEnergyPostCorr') / userFloat('ecalTrkEnergyPreCorr') > 24 && abs(eta) < 2.5 && "
+            "(electronID('mvaEleID-Fall17-iso-V2-wpLoose') || electronID('mvaEleID-Fall17-iso-V2-wp80'))")
+# at least 1 AK8 and 3 AK4 jets, before the corrections are applied again: well below the 170 and 15 of step B
+AK8, N_AK8 = "pt > 150 && abs(eta) < 2.6", 1
 AK4, N_AK4 = "pt > 10 && abs(eta) < 2.6", 3
-# no lepton cut for these samples: the tW overlap needs their fully hadronic part
+# no lepton and no trigger cut for these samples: the tW overlap needs their fully hadronic part
 NO_SKIM = "/ST_tW_(top|antitop)_5f_inclusiveDecays_"
+
+# one of the 1-lepton triggers of step B, except for the samples that serve for the trigger turn-ons
+TRIGGERS = {"16": "Ele27_WPTight_Gsf IsoMu24 IsoTkMu24",
+            "17": "Ele32_WPTight_Gsf_L1DoubleEG Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu27 IsoMu24_eta2p1",
+            "18": "Ele32_WPTight_Gsf Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu24"}
+NO_TRIGGER = "/(TTToSemiLeptonic_Vcb|TTTo2L2Nu)_"
 
 PRESELECT = r"""
 # ---- lepton candidate and jets required before GloParT; weights of all events in a second small file -----
 def _preselect(process):
     import re
-    if re.search(%(no_skim)r, _os.environ.get('A1_INPUT', '')):
+    sample = _os.environ.get('A1_INPUT', '')
+    if re.search(%(no_skim)r, sample):
         muon = electron = 'pt > -1'
         minimum = 0
     else:
@@ -29,7 +38,16 @@ def _preselect(process):
     process.a1Electrons = cms.EDFilter('PATElectronSelector', src=cms.InputTag('slimmedElectrons'), cut=cms.string(electron))
     process.a1Leptons = cms.EDProducer('CandViewMerger', src=cms.VInputTag('a1Muons', 'a1Electrons'))
     process.a1HasLepton = cms.EDFilter('CandViewCountFilter', src=cms.InputTag('a1Leptons'), minNumber=cms.uint32(minimum))
-    process.a1Selection = cms.Sequence(process.a1Muons + process.a1Electrons + process.a1Leptons + process.a1HasLepton)
+    process.a1Selection = cms.Sequence()
+    if minimum and not re.search(%(no_trigger)r, sample):   # first, because it costs nothing
+        year = re.search('Summer20UL(1[678])|/Run20(1[678])', sample)
+        if not year:
+            raise RuntimeError('no year in the name of the input file: %%s' %% sample)
+        process.a1Trigger = cms.EDFilter('HLTHighLevel', TriggerResultsTag=cms.InputTag('TriggerResults', '', 'HLT'),
+            HLTPaths=cms.vstring(['HLT_%%s_v*' %% x for x in %(triggers)r[year.group(1) or year.group(2)].split()]),
+            eventSetupPathsKey=cms.string(''), andOr=cms.bool(True), throw=cms.bool(False))
+        process.a1Selection += process.a1Trigger
+    process.a1Selection += (process.a1Muons + process.a1Electrons + process.a1Leptons + process.a1HasLepton)
     # the jets come last: they are read only for events with a lepton
     for name, source, cut, number in (('AK8', 'slimmedJetsAK8', %(ak8)r, %(n_ak8)d), ('AK4', 'slimmedJets', %(ak4)r, %(n_ak4)d)):
         setattr(process, 'a1' + name, cms.EDFilter('PATJetSelector', src=cms.InputTag(source), cut=cms.string(cut),
@@ -60,7 +78,7 @@ def _preselect(process):
     return process
 
 process = _preselect(process)
-""" % {"no_skim": NO_SKIM, "muon": MUON, "electron": ELECTRON, "ak8": AK8, "n_ak8": N_AK8, "ak4": AK4, "n_ak4": N_AK4}
+""" % {"no_skim": NO_SKIM, "muon": MUON, "electron": ELECTRON, "triggers": TRIGGERS, "no_trigger": NO_TRIGGER, "ak8": AK8, "n_ak8": N_AK8, "ak4": AK4, "n_ak4": N_AK4}
 
 
 def add_sums(nano, all_events):

@@ -50,6 +50,11 @@ KEPT = [("ST_tW_.*inclusiveDecays", 0.2), ("TTToSemiLeptonic_Vcb", 0.10), ("TTTo
         ("TT(To|bb).*(DPS|4f)", 0.10), ("TTTo2L2Nu", 0.125), ("TTToSemi", 0.105), ("TTZ|TTW|ttH|TWZ|tWZ", 0.20), ("ST_", 0.016),
         ("QCD", 0.0003), ("WW|WZ|ZZ", 0.031), ("WJets|ZJets|DYJets", 0.004), ("", 0.2)]
 SKIMMED = 3.4
+# With a skim, an event that fails the early cuts (A_skim.py) costs READ of the time of a full one. EARLY: fraction
+# that passes them. Measured on 27 Dec 2026 on 1000 to 3000 events for QCD, tt, ttW and W+jets; the others are guesses.
+READ = 0.04
+EARLY = [("ST_tW_.*inclusiveDecays", 0.5), ("TTTo2L2Nu", 0.5), ("TTToHadronic", 0.085), ("TT|ttH|TWZ|tWZ", 0.38), ("ST_", 0.1),
+         ("QCD", 0.047), ("(WJets|ZJets)ToQQ", 0.05), ("WW|WZ|ZZ", 0.05), ("WJets|DYJets", 0.005), ("", 0.4)]
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
 SLOW_NODES = ["b9p18p8103.cern.ch"]   # batch nodes where jobs got almost no CPU time, 27 Dec 2026
@@ -57,7 +62,7 @@ PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
 JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
-MAX_AT_ONCE = 1000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
+MAX_AT_ONCE = 2000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 # The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
@@ -67,8 +72,8 @@ DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_
  T2_DE_DESY T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_IT_Pisa T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
  T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt T2_US_Wisconsin""".split()
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
-OPENS_PER_S = 1.0      # the jobs open their input spread over this rate, at most MAX_DELAY
-MAX_DELAY = 300        # s
+OPENS_PER_S = 1.0      # the first jobs open their input spread over this rate at each site, at most MAX_DELAY
+MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones start one by one
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
 MAX_JOBS = 2500        # files are not split further when a run has this many jobs
 MAX_SUBMIT = 10000     # jobs per run: more log files do not fit in one AFS folder
@@ -132,7 +137,7 @@ if [ -n "$FINAL" ] && python pieces.py have "$OUTPUT"; then
     exit
 fi
 [ -n "$CFG" ] || { echo "piece missing: $OUTPUT"; exit 1; }
-[ -z "$A1_DELAY" ] || sleep $((RANDOM % (A1_DELAY + 1)))
+[ "${A1_PROC:-1}" -ge "${A1_FIRST:-0}" ] || sleep $((RANDOM % (A1_DELAY + 1)))   # only the first wave
 echo "host $(hostname)  release $CMSSW_BASE  input $INPUT  first $SKIP  events $NEV"
 START=$(date +%s)
 A1_INPUT="$INPUT" A1_SKIP="$SKIP" A1_NEV="$NEV" A1_THREADS="$NTHR" python -c '
@@ -647,10 +652,20 @@ def nano_gb(tasks, args):
     return (SKIMMED * sum(t["events"] * kept[t["sample"]] for t in tasks) + 100 * files) / 1e6
 
 
+def event_cost(sample, args):
+    """Time for one event of this sample, on average, relative to an event that is fully processed."""
+    return 1.0 if args.skim == "none" else READ + next(x for pattern, x in EARLY if re.match(pattern, sample))
+
+
+def cost(tasks, args):
+    """The tasks expressed in fully processed events."""
+    return sum(t["events"] * event_cost(t["sample"], args) for t in tasks)
+
+
 def one_block(missing, args):
     """The first of the missing Nano files (tasks of one file each) that together stay below -block GB."""
     size, n = 0, 0
-    while n < len(missing):
+    while n < min(len(missing), MAX_SUBMIT - MAX_JOBS):   # each file takes at least one job
         size += nano_gb(missing[n:n + 1], args)
         if args.block and size > args.block and n:
             break
@@ -735,10 +750,10 @@ def choose_sites(files, samples, readers):
         full = [name.replace("_Disk", "") for name, _, ok in x["sites"] if ok]
         copies[x["name"]] = [name for name in full if name in DIRECT_SITES] or full[:1] or ["T2_unknown"]
     load, chosen = collections.Counter(), {}
-    for t in sorted(files, key=lambda t: (len(copies[t["sample"]]), -t["events"])):   # those with few copies first
-        site = min(copies[t["sample"]], key=lambda x: (load[x] + t["events"]) / room(x))
+    for t in sorted(files, key=lambda t: (len(copies[t["sample"]]), -t["cost"])):   # those with few copies first
+        site = min(copies[t["sample"]], key=lambda x: (load[x] + t["cost"]) / room(x))
         chosen[t["lfn"]] = site
-        load[site] += t["events"]
+        load[site] += t["cost"]
     total = float(sum(load.values()))
     return chosen, int(min(room(x) * total / n for x, n in load.items())) if total else 0
 
@@ -754,7 +769,7 @@ def mix_sites(tasks):
 
 
 def jobs_at_once(threads, readers):
-    """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
+    """(jobs to run together, free cores now): a quarter of the free cores of the batch system, but not
     more than the grid sites can serve (readers)."""
     memory, free = MEMORY * threads, 0
     try:
@@ -767,12 +782,12 @@ def jobs_at_once(threads, readers):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
     limit = min(MAX_AT_ONCE, max(50, readers))
-    return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
+    return (min(limit, max(50, free // 4)), free) if free else (min(limit, JOBS_AT_ONCE), None)
 
 
-def start_delay(jobs, together):
-    """The jobs open their input at a random time within this many seconds."""
-    return int(min(MAX_DELAY, min(jobs, together) / OPENS_PER_S))
+def start_delay(jobs, together, sites):
+    """The first jobs open their input at a random time within this many seconds."""
+    return int(min(MAX_DELAY, min(jobs, together) / OPENS_PER_S / max(1, sites)))
 
 
 def split_size(events, together):
@@ -783,9 +798,9 @@ def split_size(events, together):
     return int(max(best, MIN_PART, -(-events // MAX_JOBS)))
 
 
-def batch_minutes(events, jobs, longest, together):
-    """Estimated minutes from the submission to the end of the last job."""
-    slowest = START_UP + longest / SPEED_SLOW + start_delay(jobs, together)
+def batch_minutes(events, jobs, longest, together, sites):
+    """Estimated minutes from the submission to the end of the last job. events and longest (job): from cost()."""
+    slowest = START_UP + longest / SPEED_SLOW + start_delay(jobs, together, sites)
     if jobs > together:
         slowest += (events / SPEED_BATCH + jobs * START_UP) / together
     return (WAIT + slowest) / 60
@@ -819,7 +834,7 @@ def make_tasks(sample, args, pieces, step, skip, chosen={}):
             continue
         site = chosen.get(f["name"])
         address = REDIRECTOR + ("/store/test/xrootd/" + site if site in DIRECT_SITES else "") + f["name"]
-        jobs = min(JOBS_PER_FILE, -(-total // step)) if step else 1
+        jobs = min(JOBS_PER_FILE, math.ceil(total / step)) if step else 1
         for n in range(jobs):
             first, end = total * n // jobs, total * (n + 1) // jobs
             tasks.append({"sample": sample["name"], "lfn": f["name"], "input": address, "site": site,
@@ -936,7 +951,7 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
         f.write("""universe = vanilla
 executable = %s
 arguments = %s $(minifile) $(firstevent) $(nevents) $(nanofile) %d $(mergedfile) $(mergedevents)
-environment = "SANDBOX=%s A1_REPORT=%d A1_DELAY=%d"
+environment = "SANDBOX=%s A1_REPORT=%d A1_DELAY=%d A1_FIRST=%d A1_PROC=$(ProcId)"
 transfer_input_files = %s
 transfer_output_files = ""
 should_transfer_files = YES
@@ -954,7 +969,7 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
-            start_delay(len(tasks), together), cfg, args.proxy,
+            start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, cfg, args.proxy,
             args.threads, MEMORY * args.threads,
             " && ".join('(Machine != "%s")' % x for x in SLOW_NODES), args.hours * 3600,
             "max_materialize = %d\n" % together if len(tasks) > together else ""))
@@ -1469,12 +1484,16 @@ def main(year=None, doc=None):
             sys.exit("\nSTOPPED: -redo starts from the first file every time, so it never gets past one block of %.0f GB.\n"
                      "  Move the old Nano files away and run without -redo, or add  -block 0" % args.block)
         skip = skip | {t["final"] for t in missing[len(block):]}
+        for t in block:
+            t["cost"] = cost([t], args)
         chosen, readers = choose_sites(block, samples, readers_now(args))
         together, free = jobs_at_once(args.threads, readers)
         step = args.events_per_job
         if step is None:
-            step = split_size(sum(t["events"] for t in block), together)
-        planned = [make_tasks(x, args, pieces, step, skip, chosen) for x in samples]
+            step = split_size(cost(block, args), together)
+            planned = [make_tasks(x, args, pieces, step / event_cost(x["name"], args), skip, chosen) for x in samples]
+        else:
+            planned = [make_tasks(x, args, pieces, step, skip, chosen) for x in samples]
     tasks = [t for p in planned for t in p]
     if args.where == "batch":
         tasks = mix_sites(tasks)
@@ -1488,7 +1507,8 @@ def main(year=None, doc=None):
     outputs, already = list(finals(tasks)), len(exist)
     exist &= set(outputs)
     longest = max(t["events"] for t in tasks)
-    args.hours = args.hours or int(4 * longest / SPEED_SLOW / 3600) + 2
+    slowest = max(cost([t], args) for t in tasks)
+    args.hours = args.hours or int(4 * slowest / SPEED_SLOW / 3600) + 2
     total = sum(t["events"] for t in tasks)
     scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
 
@@ -1499,7 +1519,7 @@ def main(year=None, doc=None):
         eta = OVERHEAD + total / SPEED
         eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     else:
-        minutes = batch_minutes(total, len(tasks), longest, together)
+        minutes = batch_minutes(cost(tasks, args), len(tasks), slowest, together, len({t["site"] for t in tasks}))
         eta = "%s from submission to the last job, if %d run at once" % (
             "%.0f min" % minutes if minutes < 120 else "%.0f h" % (minutes / 60), min(len(tasks), together))
     whole = sum(f["events"] for x in samples for f in x["every"])
