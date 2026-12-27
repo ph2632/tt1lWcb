@@ -81,7 +81,7 @@ MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones star
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
 MAX_JOBS = 2500        # files are not split further when a run has this many jobs
 MAX_SUBMIT = 10000     # jobs per run: more log files do not fit in one AFS folder
-START_UP = 120         # s per batch job: unpack the release, load conditions and the ParT model, copy
+START_UP = 180         # s per batch job: unpack the release, open the input, load conditions and the ParT model, copy
 SPEED_SLOW = 3.5       # events/s on the slow batch nodes, which decide when the last job ends
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
@@ -352,6 +352,8 @@ if 'A1_INPUT' in _os.environ:
     process.options.numberOfThreads = cms.untracked.uint32(int(_os.environ['A1_THREADS']))
     process.options.numberOfStreams = cms.untracked.uint32(0)
     process.MessageLogger.cerr.FwkReport.reportEvery = int(_os.environ.get('A1_REPORT', '1000'))
+    # Fetch the input in large blocks to the local disk instead of many small reads: 35-40% less time in batch jobs.
+    process.add_(cms.Service('SiteLocalConfigService', overrideSourceCacheHintDir=cms.untracked.string('lazy-download')))
 """
 
 
@@ -1647,8 +1649,8 @@ def main(year=None, doc=None):
             rows.append(("Skipped", "Nano files: " + ", ".join("%d %s" % (n, x) for n, x in (
                 (already, "exist"), (len(busy), "are being made by earlier jobs"), (len(processed), "have their trees or skim")) if n)))
         if len(block) < len(missing):
-            rows.append(("Block", "%d of %d missing files now, at most %.0f GB; the same command makes the next ones" % (
-                len(block), len(missing), args.block)))
+            rows.append(("Block", "%d of %d missing files now%s; the same command makes the next ones" % (
+                len(block), len(missing), ", at most %.0f GB" % args.block if args.block else "")))
     busy_node = lxplus_warning(total) if args.where == "local" else None
     if busy_node:
         rows.append(("Warning", busy_node))
