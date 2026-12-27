@@ -503,8 +503,8 @@ def look_up(text, year, args):
     files = [f for f in every if not args.file or args.file in f["name"]]
     if not files:
         sys.exit("\nno file of %s matches '%s'" % (dataset, args.file))
-    for f in files:   # a complete copy in <outbase>/miniaod/ is used instead of the remote site
-        copy = os.path.join(args.outbase, "miniaod", os.path.basename(f["name"]))
+    for f in files:   # a complete copy in <outbase>/<year>/tmp/miniaod/ is used instead of the remote site
+        copy = os.path.join(args.tmp, "miniaod", os.path.basename(f["name"]))
         if os.path.exists(copy) and os.path.getsize(copy) == f["size"]:
             f["copy"] = copy
     primary, processed, tier = dataset.split("/")[1:]
@@ -516,7 +516,7 @@ def look_up(text, year, args):
     return {"dataset": dataset, "is_data": is_data, "primary": primary, "campaign": campaign, "conditions": conditions,
             "name": name + (extension.group(0) if extension else ""), "every": every, "files": files,
             "ids": file_ids(every), "sites": list_sites(dataset),
-            "outdir": os.path.join(args.outbase, args.tag, year, "Data" if is_data else "MC")}
+            "outdir": os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, "Data" if is_data else "MC")}
 
 
 def free_space(folder):
@@ -703,7 +703,7 @@ def pack_release(args, workdir):
                 path = os.path.join(folder, name)
                 info = os.lstat(path)
                 digest.update(("%s %d %d\n" % (os.path.relpath(path, args.cmssw), info.st_size, info.st_mtime)).encode())
-    sandbox = os.path.join(args.outbase, "sandbox", "%s_%s.tgz" % (RELEASE, digest.hexdigest()[:10]))
+    sandbox = os.path.join(args.tmp, "software", "%s_%s.tgz" % (RELEASE, digest.hexdigest()[:10]))
     remove_old_packages(sandbox)
     if os.path.exists(sandbox):
         return sandbox, False
@@ -1110,7 +1110,7 @@ def parse(year, doc):
                     help="store all 316 GloParT v2 scores (default) or the 37 that Youpeng stores")
     ap.add_argument("-events_per_job", type=int, metavar="N",
                     help="batch and grid: events per job, 0 = one job per file (default: chosen for the shortest run)")
-    ap.add_argument("-tag", default="", help="extra output folder, to keep a second version (default: none)")
+    ap.add_argument("-tag", default="", help="for tests: write to <outbase>/test/<tag>/ (default: none)")
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, help="batch: maximum run time per job (default: from its events)")
     ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
@@ -1124,6 +1124,7 @@ def parse(year, doc):
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
         ap.error("-events_per_job cannot be negative")
+    args.tmp = os.path.join(args.outbase, year, "tmp")   # software package, pieces, copies of MiniAOD files
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
     return args
 
@@ -1155,7 +1156,7 @@ def main(year, doc=None):
         sys.exit("\nThe grid takes one sample at a time: choose it with -sample")
 
     run_name = "%s_%s_%s" % (year, args.where, time.strftime("%Y%m%d_%H%M%S"))
-    pieces = os.path.join(args.outbase, "pieces", run_name)
+    pieces = os.path.join(args.tmp, "pieces", run_name)
     planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
     outputs = [t["final"] for p in planned for t in p]
     exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
@@ -1244,7 +1245,7 @@ def main(year, doc=None):
         rows += [("Samples", lines), ("This run", share)]
     local_copies = len({t["input"] for t in tasks if not t["input"].startswith(REDIRECTOR)})
     rows += [("Read through", REDIRECTOR if not local_copies else "%d of %d files from their copy in %s%s" % (
-                 local_copies, len(outputs), os.path.join(args.outbase, "miniaod/"),
+                 local_copies, len(outputs), os.path.join(args.tmp, "miniaod/"),
                  "" if local_copies == len(outputs) else ", others by " + REDIRECTOR)),
              ("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % NANO[args.variables, args.part_scores][2], scores))]
     gb = output_gb(tasks)
