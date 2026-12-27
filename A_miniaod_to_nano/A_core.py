@@ -934,6 +934,11 @@ def run_start(workdir, log):
         return log_time(re.match(r"\S+ \S+ (\S+ \S+)", f.readline()).group(1))
 
 
+def minutes_text(seconds):
+    minutes = int(round(seconds / 60.0))
+    return "%d min" % minutes if minutes < 60 else "%d h %02d min" % divmod(minutes, 60)
+
+
 def share_of(part, whole):
     """Percentage without decimals; 0% and 100% only if it is exactly that."""
     percent = 100.0 * part / whole
@@ -960,6 +965,12 @@ def status_lines(workdir, log, tasks):
     rows = [("Cluster", cluster + "   " + what + ("" if answered else "   (states from the job log, condor_q does not answer)"))]
     rows += [(k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
              for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]]
+    if not ended and os.path.exists(log):
+        clock, first = time.time(), min([j["start"] for j in jobs if j["start"]] or [0])
+        text = "%s since the submission" % minutes_text(clock - run_start(workdir, log))
+        if count["DONE"] >= 0.1 * len(tasks):   # before that, the speed says little
+            text += ", about %s left" % minutes_text((clock - first) * (total - done) / done)
+        rows.append(("Time", text))
     rows.append(("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events)))
     top = table_lines(rows)
     lines = []
