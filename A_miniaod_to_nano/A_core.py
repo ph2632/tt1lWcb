@@ -58,7 +58,7 @@ SingleElectron 1.0;EGamma 1.0""".strip().replace(";", "\n").splitlines())}
 SKIMMED = 2.7
 # With a skim, the early cuts (A_skim.py) decide the time: an event that fails them costs READ of a full one, an event in
 # the final file EARLY full ones, as they also pass some others (15.4% against 12.7% in ttW). Batch tests, 27 Dec 2026.
-READ, EARLY = 0.05, 1.7
+READ, EARLY = 0.07, 2.1
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
 SLOW_NODES = ["b9p18p8103.cern.ch", "b9p17p4257.cern.ch"]   # batch nodes where jobs were 20 times slower or more, 27 Dec 2026
@@ -66,7 +66,7 @@ PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
 JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
-MAX_AT_ONCE = 2000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
+MAX_AT_ONCE = 3000     # and at most; the scheduler of one lxplus user runs about 9000 jobs for everybody
 WAIT = 200             # s from the submission to the start of the first jobs, 90 to 200 measured
 # The site that holds the MiniAOD is the bottleneck: on 27 Dec 2026, 200 jobs that opened 6 files
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
@@ -81,7 +81,7 @@ MAX_DELAY = 300        # s; only for the jobs of the first wave, later ones star
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
 MAX_JOBS = 2500        # files are not split further when a run has this many jobs
 MAX_SUBMIT = 10000     # jobs per run: more log files do not fit in one AFS folder
-START_UP = 90          # s per batch job: unpack the release, load conditions and the ParT model, copy
+START_UP = 120         # s per batch job: unpack the release, load conditions and the ParT model, copy
 SPEED_SLOW = 3.5       # events/s on the slow batch nodes, which decide when the last job ends
 
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
