@@ -19,10 +19,14 @@ import A_core as core
 CRAB = "/cvmfs/cms.cern.ch/common/crab"
 JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shorter means an earlier end of the last job
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
-MAX_EVENTS = 300000     # per job, 4 to 9 MiniAOD files: a failed job then loses less
+MAX_EVENTS = 500000     # per job, up to 15 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
-FULL = 0.21             # s per fully processed event: the first CRAB test, 20,350 ttW events in 7 jobs, 27 Dec 2026
+# s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
+# for each event in the final file (ttW, 0.069 with 12.8% kept, includes the events that only pass the early cuts)
+READ, KEPT = 0.0045, 0.5
+FULL = 0.26             # s per event without skim: 2017 signal on batch
+START_UP = 150          # s per job outside the event loop, same tests
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
 SITES = {"cern": "T3_CH_CERNBOX", "cms": "T2_CH_CERN"}
 LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
@@ -137,15 +141,15 @@ def plan(sample, args):
     """What one CRAB task will do."""
     whole = sum(f["events"] for f in sample["files"])
     events = min(args.events or whole, whole)
-    seconds = FULL * core.event_cost(sample["name"], args)
+    seconds = FULL if args.skim == "none" else READ + KEPT * core.kept_fraction(sample["name"])
     per_job = args.events_per_job or min(MAX_EVENTS, int(JOB_HOURS * 3600 / seconds))
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
     per_job = max(per_job, -(-events // MAX_JOBS))
     task = {"sample": sample["name"], "events": events, "lfn": "", "output": sample["name"]}
     return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole,
-            "per_job": per_job, "jobs": -(-events // per_job), "hours": events * seconds / 3600,
-            "minutes": int(min(1250, max(180, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
+            "per_job": per_job, "jobs": -(-events // per_job), "hours": (events * seconds + -(-events // per_job) * START_UP) / 3600,
+            "minutes": int(min(1250, max(300, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
 
 def in_cmssw(args, lines, folder, ask=False):
