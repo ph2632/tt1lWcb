@@ -609,9 +609,21 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     return cfg
 
 
-def jobs_at_once(threads, sites):
+def readers_now(args):
+    """Jobs of earlier runs that read from each site: {site: jobs}."""
+    readers = collections.Counter()
+    for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
+        with open(os.path.join(os.path.dirname(os.path.dirname(log)), "tasks.json")) as f:
+            info = json.load(f)
+        left = sum(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in job_states(log, len(info["tasks"])))
+        for site in info.get("sites", []):
+            readers[site] += min(left, info["together"]) / len(info["sites"])
+    return readers
+
+
+def jobs_at_once(threads, sites, readers):
     """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
-    more than the sites with the input can serve."""
+    more than the sites with the input can serve beside the readers of earlier runs."""
     memory, free = MEMORY * threads, 0
     try:
         p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
@@ -622,7 +634,8 @@ def jobs_at_once(threads, sites):
             free += min(int(cores) // threads, int(mb) // memory)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
-    limit = min(MAX_AT_ONCE, READERS_PER_SITE * max(1, sites))
+    room = sum(max(0, READERS_PER_SITE - readers[x]) for x in sites) if sites else READERS_PER_SITE
+    limit = min(MAX_AT_ONCE, max(50, int(room)))
     return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
 
 
@@ -915,7 +928,9 @@ def status_lines(workdir, log, tasks):
     events = "%s%.1f%% events done" % ("~" if estimated else "", 100.0 * done / total)
     if "final" in tasks[0]:
         events += ", %d/%d files ready" % (merged, len(groups))
-    rows = [("Cluster", cluster + ("" if answered else "   (states from the job log, condor_q does not answer)"))]
+    names = sorted({t["sample"] for t in tasks if "sample" in t})
+    what = "%s, %s" % (os.path.basename(workdir).split("_")[0], names[0] if len(names) == 1 else "%d samples" % len(names))
+    rows = [("Cluster", cluster + "   " + what + ("" if answered else "   (states from the job log, condor_q does not answer)"))]
     rows += [(k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
              for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]]
     rows.append(("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events)))
@@ -958,14 +973,22 @@ def status_lines(workdir, log, tasks):
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
 
 
-def show_status(workdir, log, tasks, every):
-    """Print the state of the jobs; on a terminal, refresh it
+def show_status(runs, every):
+    """Print the state of the jobs of these runs [(folder, log, tasks)]; on a terminal, refresh it
     in place until all jobs have ended. Then merge what the jobs left unmerged."""
-    lines, ended = status_lines(workdir, log, tasks)
+    def look():
+        views = [status_lines(*x) for x in runs]
+        return [x for lines, _ in views for x in lines], all(ended for _, ended in views)
+
+    def merge():
+        for workdir, log, tasks in runs:
+            merge_leftovers(workdir, tasks)
+
+    lines, ended = look()
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         if ended:
-            merge_leftovers(workdir, tasks)
+            merge()
         return
     # Do not show typed keys: an Enter would move the cursor and leave copies of the table behind.
     keep = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
@@ -983,14 +1006,14 @@ def show_status(workdir, log, tasks, every):
             if ended:
                 break
             time.sleep(every)
-            lines, ended = status_lines(workdir, log, tasks)
+            lines, ended = look()
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
     finally:
         if keep:
             termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, keep)
     if ended:
-        merge_leftovers(workdir, tasks)
+        merge()
 
 
 def merge_leftovers(workdir, tasks):
@@ -1059,14 +1082,18 @@ def close_runs(args):
         shutil.rmtree(folder)
 
 
-def last_batch_run(args, year):
-    logs = glob.glob(os.path.join(args.workdir, "%s_batch_*" % year, "log", "*.log"))
-    if not logs:
-        sys.exit("No open batch run of %s in %s; finished runs are in A1_runs.txt" % (year, near(args.workdir)))
-    log = max(logs, key=lambda x: int(os.path.basename(x)[:-len(".log")]))
-    workdir = os.path.dirname(os.path.dirname(log))
-    with open(os.path.join(workdir, "tasks.json")) as f:
-        return workdir, log, json.load(f)["tasks"]
+def open_batch_runs(args):
+    """The batch runs with jobs in the queue, oldest first; if there is none, the last run: [(folder, log, tasks)]."""
+    runs = []
+    for log in glob.glob(os.path.join(args.workdir, "*_batch_*", "log", "*.log")):
+        workdir = os.path.dirname(os.path.dirname(log))
+        with open(os.path.join(workdir, "tasks.json")) as f:
+            runs.append((workdir, log, json.load(f)["tasks"]))
+    if not runs:
+        sys.exit("No open batch run in %s; finished runs are in A1_runs.txt" % near(args.workdir))
+    runs.sort(key=lambda x: int(os.path.basename(x[1])[:-len(".log")]))
+    busy = [x for x in runs if any(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in job_states(x[1], len(x[2])))]
+    return busy or runs[-1:]
 
 
 def write_crab(dataset, is_data, cfg, args, workdir, year, steps):
@@ -1127,7 +1154,7 @@ def parse(year, doc):
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
-    ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
+    ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
     ap.add_argument("-watch", type=float, default=60, metavar="S",
                     help="with -status: refresh every S seconds, 0 = show it once (default 60)")
     ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
@@ -1169,7 +1196,7 @@ def main(year=None, doc=None):
     args = parse(year, doc)
     year = args.year
     if args.status:
-        return show_status(*last_batch_run(args, year), every=args.watch)
+        return show_status(open_batch_runs(args), args.watch)
     close_runs(args)
     steps = Steps()
 
@@ -1196,7 +1223,7 @@ def main(year=None, doc=None):
     planned = [make_tasks(x, args, pieces, 0, ()) for x in samples]   # one task per Nano file
     outputs = [t["final"] for p in planned for t in p]
     exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
-    together, free, step, coming = 1, None, 0, 0
+    together, free, step, coming, sites = 1, None, 0, 0, []
     if args.where == "batch":
         queued = in_queue(args)
         coming = NANO[args.variables, args.part_scores][0] * sum(queued.values()) / 1e6
@@ -1210,7 +1237,8 @@ def main(year=None, doc=None):
             sys.exit("\nSTOPPED: -redo starts from the first file every time, so it never gets past one block of %.0f GB.\n"
                      "  Move the old Nano files away and run without -redo, or add  -block 0" % args.block)
         skip = skip | {t["final"] for t in missing[len(block):]}
-        together, free = jobs_at_once(args.threads, len({name for x in samples for name, _, ok in x["sites"] if ok}))
+        sites = sorted({name for x in samples for name, _, ok in x["sites"] if ok})
+        together, free = jobs_at_once(args.threads, sites, readers_now(args))
         step = args.events_per_job
         if step is None:
             step = split_size(sum(t["events"] for t in block), together)
@@ -1255,10 +1283,10 @@ def main(year=None, doc=None):
     first = samples[0]
     outdir = first["outdir"]
     if len(samples) == 1:
-        every, sites = first["every"], first["sites"]
+        every = first["every"]
         inputs = sorted({t["input"] for t in tasks})
-        full = [name for name, n, ok in sites if ok]
-        part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
+        full = [name for name, n, ok in first["sites"] if ok]
+        part = ["%s (%d)" % (name, n) for name, n, ok in first["sites"] if not ok]
         if len(part) > 4:
             part = part[:4] + ["%d more sites" % (len(part) - 4)]
         index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
@@ -1333,7 +1361,8 @@ def main(year=None, doc=None):
     steps.begin("Write the cmsRun configuration")
     cfg = make_config(year, is_data, args, workdir)
     with open(os.path.join(workdir, "tasks.json"), "w") as f:
-        json.dump({"dataset": ", ".join(x["dataset"] for x in samples), "started": steps.start, "options": vars(args), "tasks": tasks}, f, indent=1)
+        json.dump({"dataset": ", ".join(x["dataset"] for x in samples), "started": steps.start,
+                   "sites": sites, "together": together, "options": vars(args), "tasks": tasks}, f, indent=1)
     steps.done("%s" % near(workdir))
 
     if args.where == "grid":
