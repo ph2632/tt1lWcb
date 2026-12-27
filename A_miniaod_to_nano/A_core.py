@@ -334,6 +334,10 @@ def table(rows):
     print("\n".join(table_lines(rows)), flush=True)
 
 
+def bar(fraction, width=24):
+    return "[%s]" % ("|" * int(width * fraction)).ljust(width, "-")
+
+
 def banner(text):
     return (" %s " % text).center(WIDTH, "-")
 
@@ -412,7 +416,7 @@ def run_with_bar(cmd, total, log, env, label):
                 text = "%3.0f%%  %d/%d  %.1f ev/s  elapsed %s  left %s" % (
                     100 * frac, done, total, rate, hms(now - start), left)
                 n = max(10, min(30, columns - len(text) - len(label) - 5))
-                text = "[%s] %s" % (("#" * int(n * frac)).ljust(n, "."), text)
+                text = "%s %s" % (bar(frac, n), text)
             if tty:
                 print("\r" + (label + " " + text)[:columns - 1].ljust(columns - 1), end="", flush=True)
             elif first is not None and int(10 * frac) > shown:
@@ -957,22 +961,14 @@ def status_lines(workdir, log, tasks):
     groups = finals(tasks)
     merged = sum(all(jobs[n]["state"] == "DONE" for n in x) for x in groups.values())
     ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
-    events = "%s%.1f%% events done" % ("~" if estimated else "", 100.0 * done / total)
-    if "final" in tasks[0]:
-        events += ", %d/%d files ready" % (merged, len(groups))
     names = sorted({t["sample"] for t in tasks if "sample" in t})
     what = "%s, %s" % (os.path.basename(workdir).split("_")[0], names[0] if len(names) == 1 else "%d samples" % len(names))
-    rows = [("Cluster", cluster + "   " + what + ("" if answered else "   (states from the job log, condor_q does not answer)"))]
-    rows += [(k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
-             for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]]
-    if not ended and os.path.exists(log):
-        clock, first = time.time(), min([j["start"] for j in jobs if j["start"]] or [0])
-        text = "%s since the submission" % minutes_text(clock - run_start(workdir, log))
-        if count["DONE"] >= 0.1 * len(tasks):   # before that, the speed says little
-            text += ", about %s left" % minutes_text((clock - first) * (total - done) / done)
-        rows.append(("Time", text))
-    rows.append(("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events)))
-    top = table_lines(rows)
+    top = [("%s[ Cluster %s   %s ]" % ("-" * 9, cluster, what)).ljust(WIDTH, "-")]
+    if not answered:
+        top.append(" condor_q does not answer: states from the job log")
+    top += table_lines([
+        (k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
+        for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]])
     lines = []
     for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
         mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
@@ -1004,8 +1000,17 @@ def status_lines(workdir, log, tasks):
             lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
         top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
+    last_line = " %s  %s%s events" % (bar(done / float(total)), "~" if estimated else "", share_of(done, total))
+    if "final" in tasks[0]:
+        last_line += ", %d/%d files ready" % (merged, len(groups))
     if not ended:
-        return top + ["-" * WIDTH], ended
+        if os.path.exists(log):
+            clock, first = time.time(), min([j["start"] for j in jobs if j["start"]] or [0])
+            last_line += ", %s so far" % minutes_text(clock - run_start(workdir, log))
+            if count["DONE"] >= 0.1 * len(tasks):   # before that, the speed says little
+                last_line += ", ~%s left" % minutes_text((clock - first) * (total - done) / done)
+        return top + [last_line], ended
+    top.append(last_line)
     last = max(j["since"] for j in jobs)
     bottom = "at %s after %s" % (time.strftime("%H:%M:%S", time.localtime(last)), words(last - run_start(workdir, log)))
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
