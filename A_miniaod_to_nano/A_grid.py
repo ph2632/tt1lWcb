@@ -114,6 +114,25 @@ if __name__ == "__main__":
         finish(sys.argv[2], sys.argv[3])
 """
 
+# Python 2 in the CMSSW environment: files, damaged files and events read of a finished sample, from its Nano files on EOS.
+# crab report cannot tell: it gives no number of events when two jobs share a MiniAOD file, which is the normal case.
+COUNT = r"""
+import glob, re, sys
+import ROOT
+ROOT.gErrorIgnoreLevel = ROOT.kFatal
+files = [x for x in glob.glob(sys.argv[1] + "/*/*/*.root") if re.search("/%s_\d+[.]root$" % re.escape(sys.argv[2]), x)]
+bad = read = 0
+for path in files:
+    f = ROOT.TFile.Open(path)
+    if not f or f.IsZombie() or f.TestBit(ROOT.TFile.kRecovered) or not f.Get("Events"):
+        bad += 1
+        continue
+    h = f.Get("allEvents")   # not there without skim
+    read += int(h.GetBinContent(1)) if h else f.Get("Events").GetEntries()
+    f.Close()
+print("COUNTED %d files, %d bad, %d events" % (len(files), bad, read))
+"""
+
 CONFIG = """from CRABClient.UserUtilities import config
 config = config()
 config.General.requestName = %(request)r
@@ -323,13 +342,19 @@ def show_status(runs, args):
             line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
                                                       running, copying, done, failed)
             if done == total:
-                report = in_cmssw(args, ["%s report -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
-                read = re.search(r"(\d+) events have been read", report)
-                read = int(read.group(1)) if read else 0
+                script = os.path.join(workdir, "count.py")
+                with open(script, "w") as f:
+                    f.write(COUNT.lstrip())
+                # /store/user/<you>/... of CRAB is the area of this storage on EOS
+                folder = os.path.join(os.path.dirname(core.area(info["store"])), p["output"].split("/", 4)[4])
+                text = in_cmssw(args, ["python %s '%s' '%s'" % (script, folder, p["name"])], workdir)
+                found = re.search(r"COUNTED (\d+) files, (\d+) bad, (\d+) events", text)
+                files, bad, read = [int(x) for x in found.groups()] if found else (0, 0, 0)
                 # a test with -events ends at a lumi section; with a lumi mask the expected number is not known
-                if read == p["whole"] or read and (p["events"] < p["whole"] or info.get("lumi_mask")):
+                if files == total and not bad and (read == p["whole"] or read and (p["events"] < p["whole"] or info.get("lumi_mask"))):
                     p["complete"] = read
-                line += "   %s %d of %d events" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"])
+                line += "   %s %d of %d events, %d of %d files%s" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"],
+                                                                     files, total, ", %d damaged" % bad if bad else "")
             elif failed:
                 line += "\n%s again: crab resubmit -d %s" % (" " * 19, core.near(project))
             lines.append(line)
