@@ -9,7 +9,7 @@ import sys
 MUON = "pt > 18 && abs(eta) < 2.5 && isLooseMuon"
 # pt of the electron is the one before the energy calibration, which can differ much from Electron_pt: with pt > 20,
 # 15 of 902,244 signal events of step B were missed, with pt > 15 none (60 files, 27 Dec 2026).
-ELECTRON = "pt > 15 && abs(eta) < 2.6 && electronID('mvaEleID-Fall17-iso-V2-wpLoose')"
+ELECTRON = "pt > 15 && abs(eta) < 2.6 && (electronID('mvaEleID-Fall17-iso-V2-wpLoose') || electronID('mvaEleID-Fall17-iso-V2-wp80'))"
 # at least 1 AK8 and 3 AK4 jets, before the corrections are applied again: well below the 150 and 15 of step B
 AK8, N_AK8 = "pt > 120 && abs(eta) < 2.6", 1
 AK4, N_AK4 = "pt > 10 && abs(eta) < 2.6", 3
