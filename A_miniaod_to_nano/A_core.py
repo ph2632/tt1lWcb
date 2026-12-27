@@ -125,6 +125,9 @@ echo "written: $OUTPUT"
 PIECES = r"""
 import os, re, subprocess, sys
 
+# haddnano.py of the release; it is not marked executable on cvmfs, so python has to run it.
+HADDNANO = os.path.join(os.environ["CMSSW_RELEASE_BASE"], "bin", os.environ["SCRAM_ARCH"], "haddnano.py")
+
 def split(path):
     m = re.match(r"(root://[^/]+)/(/.*)", path)
     return m.groups() if m else (None, path)
@@ -201,7 +204,7 @@ def merge(piece, final, events):
             subprocess.check_call(["xrdcp", "-s", "-f", p, local[-1]] if split(p)[0] else ["cp", p, local[-1]])
         parts = [count(p) for p in local]
         with open("merge.log", "w") as log:
-            code = subprocess.call(["haddnano.py", "merged.root"] + local, stdout=log, stderr=subprocess.STDOUT)
+            code = subprocess.call([sys.executable, HADDNANO, "merged.root"] + local, stdout=log, stderr=subprocess.STDOUT)
         if code != 0:
             sys.exit("haddnano.py failed:\n" + open("merge.log").read()[-3000:])
         found, wanted = count("merged.root"), (sum(p[0] for p in parts), sum(p[1] for p in parts))
