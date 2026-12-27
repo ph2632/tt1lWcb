@@ -52,6 +52,7 @@ KEPT = [("ST_tW_.*inclusiveDecays", 0.2), ("TTToSemiLeptonic_Vcb", 0.10), ("TTTo
 SKIMMED = 3.4
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
+SLOW_NODES = ["b9p18p8103.cern.ch"]   # batch nodes where jobs got almost no CPU time, 27 Dec 2026
 PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
@@ -945,6 +946,7 @@ MY.SendCredential = True
 request_cpus = %d
 request_memory = %d
 rank = ifThenElse(isUndefined(HEPSPEC / TotalCpus), 0, HEPSPEC / TotalCpus)
+requirements = %s
 +MaxRuntime = %d
 max_retries = 2
 %soutput = log/$(ClusterId).$(ProcId).out
@@ -953,7 +955,8 @@ log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
             start_delay(len(tasks), together), cfg, args.proxy,
-            args.threads, MEMORY * args.threads, args.hours * 3600,
+            args.threads, MEMORY * args.threads,
+            " && ".join('(Machine != "%s")' % x for x in SLOW_NODES), args.hours * 3600,
             "max_materialize = %d\n" % together if len(tasks) > together else ""))
     steps.done("done, software package %s" % ("made" if new else "reused"))
     cluster = None
