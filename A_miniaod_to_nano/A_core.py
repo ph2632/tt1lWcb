@@ -46,7 +46,6 @@ WAIT = 200             # s from the submission to the start of the first jobs, 9
 # within 10 s made CIEMAT fail (98 jobs lost); 43 jobs were no problem.
 READERS_PER_SITE = 300 # jobs that read from one site at the same time
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
-JOBS_PER_COPY = 100    # jobs that read the same copy of a MiniAOD file on EOS at CERN
 OPENS_PER_S = 1.0      # the jobs open their input spread over this rate, at most MAX_DELAY
 MAX_DELAY = 300        # s
 MIN_PART = 1000        # events: below this a job mostly unpacks and loads the model
@@ -491,11 +490,6 @@ def read_samples(path):
     return names
 
 
-def source(f):
-    """Where the jobs read a MiniAOD file: its copy on EOS if there is one, else any site."""
-    return on_eos(f["copy"]) if f.get("copy") else REDIRECTOR + f["name"]
-
-
 def look_up(text, year, args):
     """What DAS knows about one sample, and where its Nano files go."""
     dataset = pick_dataset(text, year)
@@ -503,10 +497,6 @@ def look_up(text, year, args):
     files = [f for f in every if not args.file or args.file in f["name"]]
     if not files:
         sys.exit("\nno file of %s matches '%s'" % (dataset, args.file))
-    for f in files:   # a complete copy in <outbase>/<year>/tmp/miniaod/ is used instead of the remote site
-        copy = os.path.join(args.tmp, "miniaod", os.path.basename(f["name"]))
-        if os.path.exists(copy) and os.path.getsize(copy) == f["size"]:
-            f["copy"] = copy
     primary, processed, tier = dataset.split("/")[1:]
     campaign, conditions = processed.split("-", 1)
     name, is_data = short_name(primary), tier == "MINIAOD"
@@ -604,9 +594,9 @@ cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --dat
     return cfg
 
 
-def jobs_at_once(threads, sites, copied):
+def jobs_at_once(threads, sites):
     """(jobs to run together, free cores now): a tenth of the free cores of the batch system, but not
-    more than the sites with the input can serve, unless all of it is copied to EOS."""
+    more than the sites with the input can serve."""
     memory, free = MEMORY * threads, 0
     try:
         p = subprocess.run(["condor_status", "-const", 'SlotType=="Partitionable" && Cpus>=%d && Memory>=%d' % (
@@ -617,13 +607,13 @@ def jobs_at_once(threads, sites, copied):
             free += min(int(cores) // threads, int(mb) // memory)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         free = 0
-    limit = MAX_AT_ONCE if copied else min(MAX_AT_ONCE, READERS_PER_SITE * max(1, sites))
+    limit = min(MAX_AT_ONCE, READERS_PER_SITE * max(1, sites))
     return (min(limit, max(50, free // 10)), free) if free else (min(limit, JOBS_AT_ONCE), None)
 
 
-def start_delay(jobs, together, copied):
+def start_delay(jobs, together):
     """The jobs open their input at a random time within this many seconds."""
-    return int(min(30 if copied else MAX_DELAY, min(jobs, together) / OPENS_PER_S))
+    return int(min(MAX_DELAY, min(jobs, together) / OPENS_PER_S))
 
 
 def split_size(events, together):
@@ -634,9 +624,9 @@ def split_size(events, together):
     return int(max(best, MIN_PART, -(-events // MAX_JOBS)))
 
 
-def batch_minutes(events, jobs, longest, together, copied):
+def batch_minutes(events, jobs, longest, together):
     """Estimated minutes from the submission to the end of the last job."""
-    slowest = START_UP + longest / SPEED_SLOW + start_delay(jobs, together, copied)
+    slowest = START_UP + longest / SPEED_SLOW + start_delay(jobs, together)
     if jobs > together:
         slowest += (events / SPEED_BATCH + jobs * START_UP) / together
     return (WAIT + slowest) / 60
@@ -659,7 +649,7 @@ def make_tasks(sample, args, pieces, step, skip):
     There is one Nano file ("final") per MiniAOD file: <sample>_<file id>.root, or
     <sample>_<file id>_ev1-<last>.root if only part of its events is used, with _37scores or
     _allvars before .root for -part_scores selected or -variables all. Those in skip are left out. A batch run makes each in pieces of
-    about step events (0 = one piece, never more than JOBS_PER_FILE or JOBS_PER_COPY),
+    about step events (0 = one piece, never more than JOBS_PER_FILE),
     <final>_<n>_of_<pieces>.root in the folder pieces, and merges them."""
     tasks = []
     for f, total in events_used(sample["files"], args.events):
@@ -668,10 +658,10 @@ def make_tasks(sample, args, pieces, step, skip):
         final = os.path.join(sample["outdir"], name + ".root")
         if final in skip:
             continue
-        jobs = min(JOBS_PER_COPY if f.get("copy") else JOBS_PER_FILE, -(-total // step)) if step else 1
+        jobs = min(JOBS_PER_FILE, -(-total // step)) if step else 1
         for n in range(jobs):
             first, end = total * n // jobs, total * (n + 1) // jobs
-            tasks.append({"sample": sample["name"], "lfn": f["name"], "input": source(f),
+            tasks.append({"sample": sample["name"], "lfn": f["name"], "input": REDIRECTOR + f["name"],
                           "first": first, "events": end - first,
                           "maxevents": -1 if end - first == f["events"] else end - first,
                           "output": os.path.join(pieces, "%s_%d_of_%d.root" % (name, n + 1, jobs))
@@ -740,7 +730,7 @@ def pack_release(args, workdir):
     return sandbox, True
 
 
-def submit_batch(tasks, cfg, worker, args, workdir, steps, together, copied):
+def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
     if not workdir.startswith("/afs/"):
         sys.exit("\nHTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
     sandbox, new = pack_release(args, workdir)
@@ -775,7 +765,7 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
-            start_delay(len(tasks), together, copied), cfg, args.proxy,
+            start_delay(len(tasks), together), cfg, args.proxy,
             args.threads, MEMORY * args.threads, args.hours * 3600,
             "max_materialize = %d\n" % together if len(tasks) > together else ""))
     steps.done("done, software package %s" % ("made" if new else "reused"))
@@ -787,16 +777,16 @@ queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tas
         if p.returncode != 0 or not found:
             sys.exit("condor_submit failed in %s:\n%s" % (workdir, p.stdout.strip()))
         cluster = found.group(1)
-    rows = [("Status", "SUBMITTED to HTCondor, cluster %s; the output files come when the jobs end" % cluster if cluster else
-             "ONLY PREPARED, NOT SUBMITTED: no event is processed yet"),
+    rows = [("Status", "submitted to HTCondor, cluster %s; the output files come when the jobs end" % cluster if cluster else
+             "only prepared, not submitted: no event is processed yet"),
             ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
     if cluster:
-        rows += [("Follow", "python3 %s -status   (Ctrl-C closes the view, the jobs continue)" % near(
+        rows += [("Follow", "python3 %s -status   (Ctrl-C closes it, the jobs continue)" % near(
                     os.path.abspath(sys.argv[0]))),
                  ("Cancel", "condor_rm %s" % cluster)]
     else:
         rows += [("Submit", "(cd %s && condor_submit A1.sub)" % near(workdir))]
-    return rows, cluster
+    return rows
 
 
 def log_time(text):
@@ -903,7 +893,13 @@ def run_start(workdir, log):
         return log_time(re.match(r"\S+ \S+ (\S+ \S+)", f.readline()).group(1))
 
 
-def status_lines(workdir, log, tasks, readings, name=True):
+def share_of(part, whole):
+    """Percentage without decimals; 0% and 100% only if it is exactly that."""
+    percent = 100.0 * part / whole
+    return "<1%" if 0 < percent < 1 else ">99%" if 99 < percent < 100 else "%.0f%%" % percent
+
+
+def status_lines(workdir, log, tasks, readings):
     cluster = os.path.basename(log)[:-len(".log")]
     jobs = job_states(log, len(tasks))
     answered = ask_condor(cluster, jobs)
@@ -912,15 +908,18 @@ def status_lines(workdir, log, tasks, readings, name=True):
     total = sum(t["events"] for t in tasks)
     now, estimated = progress(cluster, tasks, jobs, readings) if answered else ({}, False)
     done += sum(now.values())
-    top = []
-    bottom = ("cluster %s:  " % cluster if name else "") + "%s job%s, %s%.1f%% events done" % (
-        ", ".join("%d/%d %s" % (count[k], len(tasks), k) for k in (
-            "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]),
-        "" if len(tasks) == 1 else "s", "~" if estimated else "", 100.0 * done / total)
     groups = finals(tasks)
     merged = sum(all(jobs[n]["state"] == "DONE" for n in x) for x in groups.values())
+    ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
+    events = "%s%.1f%% events done" % ("~" if estimated else "", 100.0 * done / total)
     if "final" in tasks[0]:
-        bottom += ", %d/%d files ready" % (merged, len(groups))
+        events += ", %d/%d files ready" % (merged, len(groups))
+    top = [] if ended else table_lines([("Progress", "[%s] %s" % (("#" * int(40.0 * done / total)).ljust(40, "."), events))])
+    bottom = "cluster %s:  %s job%s" % (cluster, ", ".join(
+        "%d/%d (%s) %s" % (count[k], len(tasks), share_of(count[k], len(tasks)), k.lower()) for k in (
+            "RUNNING", "IDLE", "HELD", "SUSPENDED", "DONE", "FAILED", "REMOVED") if count[k]), "" if len(tasks) == 1 else "s")
+    if ended:
+        bottom += ", " + events
     if not answered:
         bottom += "   (from the job log, condor_q does not answer)"
     lines = []
@@ -931,7 +930,7 @@ def status_lines(workdir, log, tasks, readings, name=True):
         states = collections.Counter(jobs[n]["state"] for n in mine)
         lines.append("%-44s %5.1f%%  %d/%d files  %s" % (
             name, 100.0 * events / sum(tasks[n]["events"] for n in mine), sum(ready), len(ready),
-            "" if states["DONE"] == len(mine) else ", ".join("%d %s" % (k, x) for x, k in states.items() if x != "DONE")))
+            "" if states["DONE"] == len(mine) else ", ".join("%d %s" % (k, x.lower()) for x, k in states.items() if x != "DONE")))
     if len(lines) > 1:
         top += table_lines([("Samples", lines)])
     lines = []
@@ -947,14 +946,13 @@ def status_lines(workdir, log, tasks, readings, name=True):
         elif j["state"] == "DONE":
             text = "in %d min, " % round((j["since"] - (j["start"] or j["since"])) / 60.0) + (
                 "%d events" % t["events"])
-        lines.append("%-2d %-9s %s  %s" % (n, j["state"], text, os.path.basename(t["output"])))
+        lines.append("%-2d %-9s %s  %s" % (n, j["state"].lower(), text, os.path.basename(t["output"])))
         if j["detail"]:
             lines.append("    " + j["detail"][:160])
         if j["state"] == "FAILED":
             lines.append("    see " + near(os.path.join(workdir, "log", "%s.%d.err" % (cluster, n))))
     if lines:
         top += table_lines([("Each job" if len(tasks) <= 10 else "Problems", lines)])
-    ended = count["DONE"] + count["FAILED"] + count["REMOVED"] == len(tasks)
     if not ended:
         return top + [banner(bottom)], ended
     last = max(j["since"] for j in jobs)
@@ -962,11 +960,11 @@ def status_lines(workdir, log, tasks, readings, name=True):
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
 
 
-def show_status(workdir, log, tasks, every, name=True):
-    """Print the state of the jobs, with the cluster number if name is set; on a terminal, refresh it
+def show_status(workdir, log, tasks, every):
+    """Print the state of the jobs; on a terminal, refresh it
     in place until all jobs have ended. Then merge what the jobs left unmerged."""
     readings = {}
-    lines, ended = status_lines(workdir, log, tasks, readings, name)
+    lines, ended = status_lines(workdir, log, tasks, readings)
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
         if ended:
@@ -988,7 +986,7 @@ def show_status(workdir, log, tasks, every, name=True):
             if ended:
                 break
             time.sleep(every)
-            lines, ended = status_lines(workdir, log, tasks, readings, name)
+            lines, ended = status_lines(workdir, log, tasks, readings)
     except KeyboardInterrupt:
         print("\nView closed, the jobs continue. To see them again: python3 %s -status" % near(os.path.abspath(sys.argv[0])))
     finally:
@@ -1120,7 +1118,7 @@ def parse(year, doc):
     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the last submitted batch run")
     ap.add_argument("-watch", type=float, default=15, metavar="S",
-                    help="refresh the state of the batch jobs every S seconds, 0 = show it once (default 15)")
+                    help="with -status: refresh every S seconds, 0 = show it once (default 15)")
     ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
     ap.add_argument("-samples", metavar="FILE", default=os.path.join(here, "A1_samples_%s.txt" % year),
                     help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % year)
@@ -1184,7 +1182,6 @@ def main(year, doc=None):
     outputs = [t["final"] for p in planned for t in p]
     exist, busy = {x for x in outputs if os.path.exists(x)} if args.where != "grid" else set(), set()
     together, free, step, coming = 1, None, 0, 0
-    copied = all(f.get("copy") for x in samples for f, _ in events_used(x["files"], args.events))
     if args.where == "batch":
         queued = in_queue(args)
         coming = NANO[args.variables, args.part_scores][0] * sum(queued.values()) / 1e6
@@ -1198,7 +1195,7 @@ def main(year, doc=None):
             sys.exit("\nSTOPPED: -redo starts from the first file every time, so it never gets past one block of %.0f GB.\n"
                      "  Move the old Nano files away and run without -redo, or add  -block 0" % args.block)
         skip = skip | {t["final"] for t in missing[len(block):]}
-        together, free = jobs_at_once(args.threads, len({name for x in samples for name, _, ok in x["sites"] if ok}), copied)
+        together, free = jobs_at_once(args.threads, len({name for x in samples for name, _, ok in x["sites"] if ok}))
         step = args.events_per_job
         if step is None:
             step = split_size(sum(t["events"] for t in block), together)
@@ -1225,7 +1222,7 @@ def main(year, doc=None):
         eta = OVERHEAD + total / SPEED
         eta = "%s, ready at %s" % (words(eta), time.strftime("%a %d %b %H:%M", time.localtime(time.time() + eta)))
     elif args.where == "batch":
-        minutes = batch_minutes(total, len(tasks), longest, together, copied)
+        minutes = batch_minutes(total, len(tasks), longest, together)
         eta = "%s from submission to the last job, if %d run at once" % (
             "%.0f min" % minutes if minutes < 120 else "%.0f h" % (minutes / 60), min(len(tasks), together))
     else:
@@ -1242,7 +1239,6 @@ def main(year, doc=None):
     print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
     first = samples[0]
     outdir = first["outdir"]
-    local_copies = len({t["input"] for t in tasks if not t["input"].startswith(REDIRECTOR)})
     if len(samples) == 1:
         every, sites = first["every"], first["sites"]
         inputs = sorted({t["input"] for t in tasks})
@@ -1250,13 +1246,10 @@ def main(year, doc=None):
         part = ["%s (%d)" % (name, n) for name, n, ok in sites if not ok]
         if len(part) > 4:
             part = part[:4] + ["%d more sites" % (len(part) - 4)]
-        index = {source(f): i for i, f in enumerate(every, 1)}
+        index = {REDIRECTOR + f["name"]: i for i, f in enumerate(every, 1)}
         used = [every[index[name] - 1] for name in inputs]
         used_gb = sum(f["size"] for f in used) / 1e9
         where = "at " + ", ".join(full) if full else "no site has all files; partly at " + ", ".join(part)
-        if local_copies:
-            where = "read from our copy on EOS" if local_copies == len(inputs) else "%s; %d of them read from our copy on EOS" % (
-                where, local_copies)
         rows = [
             ("Sample", first["primary"]),
             ("Setup", "%s, %s, %s" % (RELEASE, first["campaign"], first["conditions"])),
@@ -1274,8 +1267,6 @@ def main(year, doc=None):
             "all %d samples" % len(samples), events_text(whole), sum(len(x["every"]) for x in samples), len(outputs), len(tasks),
             output_gb(tasks)))
         rows = [("Setup", RELEASE), ("Samples", lines), ("Events", share)]
-        if local_copies:
-            rows.append(("Input", "%d of %d MiniAOD files read from our copy on EOS" % (local_copies, len(outputs))))
     rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % NANO[args.variables, args.part_scores][2], scores))]
     gb = output_gb(tasks)
     space = None
@@ -1344,10 +1335,8 @@ def main(year, doc=None):
     os.chmod(worker, 0o755)
     if args.where == "batch":
         steps.begin("Prepare %d batch job%s" % (len(tasks), "" if len(tasks) == 1 else "s"))
-        rows, cluster = submit_batch(tasks, cfg, worker, args, workdir, steps, together, copied)
+        rows = submit_batch(tasks, cfg, worker, args, workdir, steps, together)
         table(rows)
-        if cluster and args.watch and sys.stdout.isatty():
-            show_status(workdir, os.path.join(workdir, "log", cluster + ".log"), tasks, args.watch, name=False)
         return
 
     steps.begin("Process %d events" % total)
