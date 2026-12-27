@@ -1,6 +1,31 @@
 --- /tmp/o.py	2026-12-27 16:04:18.513759204 +0000
-+++ /tmp/inst/A_core.py	2026-12-27 16:04:18.149107898 +0000
-@@ -863,7 +863,7 @@
++++ /tmp/inst/A_core.py	2026-12-27 16:17:38.236172592 +0000
+@@ -13,6 +13,7 @@
+ import glob
+ import hashlib
+ import json
++import math
+ import os
+ import queue
+ import re
+@@ -41,6 +42,7 @@
+         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
+ OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
+ WIDTH = 100
++PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
+ TAILS = 10             # with more running jobs than this, -status does not read their live logs
+ # Automatic split of a batch run, see split_size().
+ JOBS_AT_ONCE = 400     # jobs expected to run together if condor_status does not tell the free cores
+@@ -842,7 +844,7 @@
+              "only prepared, not submitted: no event is processed yet"),
+             ("Job folder", near(workdir) + "/   (A1.sub, tasks.txt, log/)")]
+     if cluster:
+-        rows += [("Follow", "python3 %s -status   (Ctrl-C closes it, the jobs continue)" % near(
++        rows += [("Follow", "python3 %s -status   (with  -watch 60  it stays open)" % near(
+                     os.path.abspath(sys.argv[0]))),
+                  ("Cancel", "condor_rm %s" % cluster)]
+     else:
+@@ -863,7 +865,7 @@
      """State of each job from the HTCondor event log."""
      names = {"000": "IDLE", "001": "RUNNING", "004": "IDLE", "005": "ENDED", "007": "IDLE", "009": "REMOVED",
               "010": "SUSPENDED", "011": "RUNNING", "012": "HELD", "013": "IDLE"}
@@ -9,7 +34,7 @@
      if not os.path.exists(log):
          return jobs
      job = None
-@@ -873,6 +873,8 @@
+@@ -873,6 +875,8 @@
              if m:
                  job = jobs[int(m.group(2))] if m.group(1) in names else None
                  if job is not None:
@@ -18,7 +43,7 @@
                      job.update(state=names[m.group(1)], since=log_time(m.group(3)), detail="")
                      if m.group(1) == "001":
                          job["start"] = job["since"]
-@@ -905,6 +907,39 @@
+@@ -905,6 +909,45 @@
      return p.returncode == 0
  
  
@@ -34,7 +59,7 @@
 +
 +
 +def batch_priority():
-+    """One row with the user's priority in the batch system and the rank in the accounting group. condor_userprio
++    """One row with the user's priority in the batch system, relative to the accounting group. condor_userprio
 +    does not answer from lxplus; the collector has the same numbers."""
 +    try:
 +        p = subprocess.run(["condor_status", "-any", "-constraint", 'MyType=="Accounting" && IsAccountingGroup==false',
@@ -49,16 +74,22 @@
 +        group, _, mine, cores, ceiling, scheduler = max((u for u in users if u[1] == getpass.getuser()), key=lambda u: u[3])
 +    except (OSError, ValueError, ZeroDivisionError, subprocess.TimeoutExpired):
 +        return []
-+    others = [u[2] for u in users if (u[0], u[5]) == (group, scheduler) and u[1] != getpass.getuser() and u[3] > 0]
-+    text = "%.0f (lower is better), rank %d of %d users running in %s" % (
-+        mine, 1 + sum(x < mine for x in others), 1 + len(others), group)
++    others = sorted(u[2] for u in users if (u[0], u[5]) == (group, scheduler) and u[1] != getpass.getuser() and u[3] > 0)
++    if not others:
++        return []
++    median = (others[len(others) // 2] + others[(len(others) - 1) // 2]) / 2
++    text = "%.2f x group median (below 1 = better than most)" % (mine / median)
++    if mine < median < cores:   # the priority moves to the number of cores in use, halfway in PRIORITY_HALFLIFE
++        text += ", ~%.0f h until 1 with %.0f cores" % (PRIORITY_HALFLIFE * math.log((cores - mine) / (cores - median), 2), cores)
++    elif mine < median:
++        text += ", stays below 1 with %.0f cores" % cores
 +    return table_lines([("Batch priority", text + ("; limited to %.0f cores" % ceiling if ceiling >= 0 else ""))])
 +
 +
  def running_events(cluster, number):
      """Events that a running job has processed, from the end of its live log on the batch node."""
      try:
-@@ -971,6 +1006,7 @@
+@@ -971,6 +1014,7 @@
      top += table_lines([
          (k.capitalize() + " jobs", "%*d/%d, %4s" % (len(str(len(tasks))), count[k], len(tasks), share_of(count[k], len(tasks))))
          for k in ("IDLE", "RUNNING", "DONE", "HELD", "SUSPENDED", "FAILED", "REMOVED") if count[k]])
@@ -66,7 +97,17 @@
      lines = []
      for name in collections.OrderedDict((t.get("sample"), 0) for t in tasks):
          mine = [n for n, t in enumerate(tasks) if t.get("sample") == name]
-@@ -1021,9 +1057,11 @@
+@@ -1010,7 +1054,8 @@
+             clock, first = time.time(), min([j["start"] for j in jobs if j["start"]] or [0])
+             last_line += ", %s so far" % minutes_text(clock - run_start(workdir, log))
+             if count["DONE"] >= 0.1 * len(tasks):   # before that, the speed says little
+-                last_line += ", ~%s left" % minutes_text((clock - first) * (total - done) / done)
++                left = (clock - first) * (total - done) / done
++                last_line += ", ~%s left" % minutes_text(left) if left >= 90 else ", joining the last files"
+         return top + table_lines([("Events", last_line)]), ended
+     top += table_lines([("Events", last_line)])
+     last = max(j["since"] for j in jobs)
+@@ -1021,9 +1066,11 @@
  def show_status(runs, every):
      """Print the state of the jobs of these runs [(folder, log, tasks)]; on a terminal, refresh it
      in place until all jobs have ended. Then merge what the jobs left unmerged."""
@@ -79,3 +120,14 @@
  
      def merge():
          for workdir, log, tasks in runs:
+@@ -1205,8 +1252,8 @@
+                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
+     ap.add_argument("-submit", action="store_true", help="batch: really submit the jobs")
+     ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
+-    ap.add_argument("-watch", type=float, default=60, metavar="S",
+-                    help="with -status: refresh every S seconds, 0 = show it once (default 60)")
++    ap.add_argument("-watch", type=float, default=0, metavar="S",
++                    help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
+     ap.add_argument("-sample", nargs="+", metavar="NAME",
+                     help="only these samples, for example  -sample TTWJetsToQQ,ZZ  (short names, as in the names of "
+                          "the Nano files, or full names)")
