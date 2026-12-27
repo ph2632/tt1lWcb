@@ -29,7 +29,7 @@ FULL = 0.26             # s per event without skim: 2017 signal on batch
 START_UP = 150          # s per job outside the event loop, same tests
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
 SITES = {"cern": "T3_CH_CERNBOX", "cms": "T2_CH_CERN"}
-LOGIN_DAYS = 20         # crab_login() stores a credential for 30 days, and CRAB wants at least 5 left
+LOGIN_DAYS = 10         # crab_login() stores a credential for 30 days; a recall from tape can take 15, and CRAB wants 5 more
 
 # CRAB runs this in the CMSSW environment. It must end with code 0: CRAB takes errors from FrameworkJobReport.xml.
 JOB = r"""#!/bin/bash
