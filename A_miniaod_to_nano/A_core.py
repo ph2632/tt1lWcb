@@ -46,17 +46,19 @@ OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output
 # 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
 NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
-# -skim stepB: fraction of events in the final file, by sample name; the first match counts. Estimated from the
-# official NanoAODv9 on 27 Dec 2026. A skimmed event takes 3.4 kB.
-KEPT = [("ST_tW_.*inclusiveDecays", 0.2), ("TTToSemiLeptonic_Vcb", 0.10), ("TTToHadronic_bbDPS", 0.01), ("TTToHadronic", 0.001),
-        ("TT(To|bb).*(DPS|4f)", 0.10), ("TTTo2L2Nu", 0.125), ("TTToSemi", 0.105), ("TTZ|TTW|ttH|TWZ|tWZ", 0.20), ("ST_", 0.016),
-        ("QCD", 0.0003), ("WW|WZ|ZZ", 0.031), ("WJets|ZJets|DYJets", 0.004), ("", 0.2)]
-SKIMMED = 3.4
-# With a skim, an event that fails the early cuts (A_skim.py) costs READ of the time of a full one. EARLY: fraction
-# that passes them. Measured on 27 Dec 2026 on 1000 to 3000 events for QCD, tt, ttW and W+jets; the others are guesses.
-READ = 0.04
-EARLY = [("ST_tW_.*inclusiveDecays", 0.5), ("TTTo2L2Nu", 0.5), ("TTToHadronic", 0.085), ("TT|ttH|TWZ|tWZ", 0.38), ("ST_", 0.1),
-         ("QCD", 0.047), ("(WJets|ZJets)ToQQ", 0.05), ("WW|WZ|ZZ", 0.05), ("WJets|DYJets", 0.005), ("", 0.4)]
+# -skim stepB: percentage of the events in the final file, by the start of the sample name. Estimated by step B from the
+# official 2017 NanoAODv9 (skim_sizes_2017.txt, 27 Dec 2026). A skimmed event takes 2.7 kB.
+KEPT = {name: float(x) / 100 for name, x in (line.split() for line in """
+DYJetsToLL_M-10to50 0.007;DYJetsToLL_M-50 0.52;QCD_HT 0.04;ST_s-channel_4f_hadronic 0.02;ST_s-channel_4f_lepton 2.9;ST_t-channel 0.85
+ST_tW_antitop_5f_NoFully 8.3;ST_tW_top_5f_NoFully 8.3;ST_tW_antitop_5f_inclusive 18.8;ST_tW_top_5f_inclusive 18.8;TTTo2L2Nu 14.1
+TTTo2L2Nu_bbDPS 15.7;TTToHadronic 0.04;TTToSemiLeptonic 9.6;TTToSemiLeptonic_Vcb 12.1;TTToSemiLeptonic_bbDPS 10.1;TTWJetsToLNu 26.9
+TTWJetsToQQ 12.6;TTZToLLNuNu 19.5;TTZToQQ 12.1;TTbb_4f 13.6;TWZ 20.5;WJetsToLNu_0J 0.002;WJetsToLNu_1J 0.11;WJetsToLNu_2J 1.9
+WJetsToQQ 0.03;WWTo1L1Nu2Q 3.0;WW 0.83;WZTo2Q2L 4.7;WZ 0.72;ZJetsToQQ 0.04;ZZ 0.58;ttHToNonbb 16.4;ttHToTauTau 18.5;SingleMuon 0.6
+SingleElectron 1.0;EGamma 1.0""".strip().replace(";", "\n").splitlines())}
+SKIMMED = 2.7
+# With a skim, the early cuts (A_skim.py) decide the time: an event that fails them costs READ of a full one. They keep
+# EARLY times more events than the final cut: 15.4% against 12.7% in 64,636 ttW events.
+READ, EARLY = 0.05, 1.25
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
 SLOW_NODES = ["b9p18p8103.cern.ch"]   # batch nodes where jobs got almost no CPU time, 27 Dec 2026
@@ -645,19 +647,23 @@ def no_longer_needed(outputs, args, year):
     return {x for x in outputs if os.path.basename(x) in names}
 
 
+def kept_fraction(sample):
+    """Fraction of the events that -skim stepB keeps; 20% if the sample is not known."""
+    return KEPT.get(max((x for x in KEPT if sample.startswith(x)), key=len, default=None), 0.2)
+
+
 def nano_gb(tasks, args):
     """Expected size of the final Nano files of these tasks."""
     per_event, per_file, _ = NANO[args.variables, args.part_scores]
     files = len({t.get("final", t.get("output", t["lfn"])) for t in tasks})
     if args.skim != "stepB":
         return (per_event * sum(t["events"] for t in tasks) + per_file * files) / 1e6
-    kept = {n: next(x for pattern, x in KEPT if re.match(pattern, n)) for n in {t["sample"] for t in tasks}}
-    return (SKIMMED * sum(t["events"] * kept[t["sample"]] for t in tasks) + 100 * files) / 1e6
+    return (SKIMMED * sum(t["events"] * kept_fraction(t["sample"]) for t in tasks) + 100 * files) / 1e6
 
 
 def event_cost(sample, args):
     """Time for one event of this sample, on average, relative to an event that is fully processed."""
-    return 1.0 if args.skim == "none" else READ + next(x for pattern, x in EARLY if re.match(pattern, sample))
+    return 1.0 if args.skim == "none" else min(1.0, READ + EARLY * kept_fraction(sample))
 
 
 def cost(tasks, args):
