@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""A1: read MiniAODv2, compute the GloParT v2 scores, write custom NanoAODv9.
+
+-year is 2016APV, 2016noAPV, 2017 or 2018. The samples to produce are the lines without # in
+A1_samples_<year>.txt.
+
+    python3 A1_MiniAOD_to_Nano.py -year 2018 -sample TTToSemiLeptonic_Vcb_TuneCP5_13TeV-powheg-pythia8 -events 1000
+                                                                  test of one sample on lxplus
+    python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch          next block of samples, HTCondor files only
+    python3 A1_MiniAOD_to_Nano.py -year 2018 -where batch -submit  the same, and submit
+    python3 A1_MiniAOD_to_Nano.py -year 2018 -status               state of the last batch run of that year
+
+Without -events, all events of each sample are used. A batch run makes only the Nano files that
+do not exist yet, up to -block GB, so the same command makes the next ones. For data, give the full
+DAS name with -sample. All options: -h
+The code shared by all years is in A_core.py.
+"""
+from A_core import main
+
+if __name__ == "__main__":
+    main(doc=__doc__)

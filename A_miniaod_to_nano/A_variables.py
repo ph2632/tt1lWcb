@@ -37,10 +37,14 @@ READ = {
 READ_DATA = {2016: "", 2017: """HT300PT30_QuadJet_75_60_45_40_TripeCSV_p07 PFHT380_SixJet32_DoubleBTagCSV_p075
  PFHT430_SixJet40_BTagCSV_p080""", 2018: """PFHT430_SixPFJet40_PFBTagCSV_1p5 PFHT430_SixPFJet40_PFBTagDeepCSV_1p5
  PFHT380_SixPFJet32_DoublePFBTagDeepCSV_2p2"""}
+# the paths of the single-lepton selection, in every run that was checked (36 files, 27 Dec 2026)
+SINGLE_LEPTON = {2016: "Ele27_WPTight_Gsf IsoMu24 IsoTkMu24", 2018: "Ele32_WPTight_Gsf Ele28_eta2p1_WPTight_Gsf_HT150 IsoMu24"}
 # read by step B, but not in every run period of the data (2017: not in Run B)
-NOT_ALWAYS = {2016: None, 2017: """Mu23_TrkIsoVVL_Ele12_CaloIdL_TrackIdL_IsoVL Mu17_TrkIsoVVL_Mu8_TrkIsoVVL_DZ_Mass3p8
+NOT_ALWAYS = {2017: """Mu23_TrkIsoVVL_Ele12_CaloIdL_TrackIdL_IsoVL Mu17_TrkIsoVVL_Mu8_TrkIsoVVL_DZ_Mass3p8
  PFHT430_SixPFJet40_PFBTagCSV_1p5 PFHT380_SixPFJet32_DoublePFBTagCSV_2p2
- PFHT300PT30_QuadPFJet_75_60_45_40_TriplePFBTagCSV_3p0 OldMu100 TkMu100""", 2018: None}   # None: not checked yet
+ PFHT300PT30_QuadPFJet_75_60_45_40_TriplePFBTagCSV_3p0 OldMu100 TkMu100"""}
+for _y in SINGLE_LEPTON:   # several others are missing in some runs, for example Mu8_Ele23 without DZ in 2016 H
+    NOT_ALWAYS[_y] = " ".join(p for p in READ[_y].split() if p not in SINGLE_LEPTON[_y].split())
 # for trigger-efficiency and orthogonality studies
 REVIEW = {
 2016: """Ele32_eta2p1_WPTight_Gsf Ele25_eta2p1_WPTight_Gsf Ele50_CaloIdVT_GsfTrkIdT_PFJet165 Ele115_CaloIdVT_GsfTrkIdT
@@ -74,7 +78,7 @@ def paths(year, is_data):
     review = [p for p in names(REVIEW[year]) if p not in read + data]
     if not is_data:
         return read, review
-    varying = read if NOT_ALWAYS[year] is None else names(NOT_ALWAYS[year])
+    varying = names(NOT_ALWAYS[year])
     return [p for p in read if p not in varying], varying + data + review
 
 

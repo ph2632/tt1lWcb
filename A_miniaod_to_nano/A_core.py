@@ -1,6 +1,6 @@
 """Shared code of the A1 scripts: MiniAODv2 -> custom NanoAODv9 (NanoTuples).
 
-The year scripts (A1_MiniAOD_to_Nano_2017.py, ...) only choose the year and call main().
+A1_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
 One "task" is one MiniAOD file, or a block of events of it. The same worker script runs a
 task on lxplus (-where local) or on HTCondor (-where batch). -where grid writes a CRAB
 configuration that uses the same cmsRun configuration.
@@ -36,6 +36,7 @@ OVERHEAD = 45         # s per run: configuration, conditions, ParT model, output
 # 2017 signal, for (-variables, -part_scores): kB per event, kB per file, number of variables
 NANO = {("slim", "all"): (2.4, 2700, 772), ("slim", "selected"): (1.9, 2700, 490),
         ("all", "all"): (3.0, 2800, 1989), ("all", "selected"): (2.6, 2800, 1710)}
+OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
@@ -57,9 +58,9 @@ SPEED_SLOW = 3.5       # events/s on the slow batch nodes, which decide when the
 # Conditions and eras: identical to Youpeng's scripts/run-{mc,data}-<year>.sh
 # (branch dev-part-UL-ttH of hss-nano).
 YEARS = {
-    "2016pre":  dict(campaign="RunIISummer20UL16MiniAODAPVv2", era="Run2_2016_HIPM",
+    "2016APV":  dict(campaign="RunIISummer20UL16MiniAODAPVv2", era="Run2_2016_HIPM",
                      mc="106X_mcRun2_asymptotic_preVFP_v11", data="106X_dataRun2_v35"),
-    "2016post": dict(campaign="RunIISummer20UL16MiniAODv2", era="Run2_2016",
+    "2016noAPV": dict(campaign="RunIISummer20UL16MiniAODv2", era="Run2_2016",
                      mc="106X_mcRun2_asymptotic_v17", data="106X_dataRun2_v35"),
     "2017":     dict(campaign="RunIISummer20UL17MiniAODv2", era="Run2_2017",
                      mc="106X_mc2017_realistic_v9", data="106X_dataRun2_v35"),
@@ -490,6 +491,16 @@ def read_samples(path):
     return names
 
 
+def period(processed, is_data):
+    """The key of YEARS that a dataset belongs to. In data, HIPM in the name means 2016 APV."""
+    if not is_data:
+        return next((y for y in YEARS if YEARS[y]["campaign"] == processed.split("-")[0]), None)
+    m = re.match(r"Run(201[678])", processed)
+    if not m:
+        return None
+    return m.group(1) if m.group(1) != "2016" else "2016APV" if "HIPM" in processed else "2016noAPV"
+
+
 def look_up(text, year, args):
     """What DAS knows about one sample, and where its Nano files go."""
     dataset = pick_dataset(text, year)
@@ -500,6 +511,8 @@ def look_up(text, year, args):
     primary, processed, tier = dataset.split("/")[1:]
     campaign, conditions = processed.split("-", 1)
     name, is_data = short_name(primary), tier == "MINIAOD"
+    if period(processed, is_data) != year:   # it would run with the wrong conditions, without any error
+        sys.exit("\n%s is not a sample of %s" % (dataset, year))
     if is_data:
         name += "_" + campaign
     extension = re.search(r"_ext\d+", processed)   # more events of the same process
@@ -1094,6 +1107,8 @@ def parse(year, doc):
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
+    if year is None:
+        ap.add_argument("-year", required=True, choices=list(YEARS), help="data-taking period")
     ap.add_argument("-events", type=int, metavar="N", help="number of events of each sample (default: all)")
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
@@ -1102,8 +1117,8 @@ def parse(year, doc):
     ap.add_argument("-watch", type=float, default=60, metavar="S",
                     help="with -status: refresh every S seconds, 0 = show it once (default 60)")
     ap.add_argument("-sample", help="only this sample, primary dataset name or full DAS name")
-    ap.add_argument("-samples", metavar="FILE", default=os.path.join(here, "A1_samples_%s.txt" % year),
-                    help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % year)
+    ap.add_argument("-samples", metavar="FILE",
+                    help="file with the samples to produce, lines with # are skipped (default: A1_samples_%s.txt)" % (year or "<year>"))
     ap.add_argument("-block", type=float, default=200, metavar="GB",
                     help="batch: make at most this much Nano in one run, 0 = no limit (default 200)")
     ap.add_argument("-redo", action="store_true", help="batch: also make the Nano files that exist already")
@@ -1124,6 +1139,8 @@ def parse(year, doc):
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
     ap.add_argument("-crab_site", default="T3_CH_CERNBOX")
     args = ap.parse_args()
+    args.year = year = year or args.year
+    args.samples = args.samples or os.path.join(here, "A1_samples_%s.txt" % year)
     if args.events is not None and args.events <= 0:
         ap.error("-events must be positive; leave it out for all events")
     if args.events_per_job is not None and args.events_per_job < 0:
@@ -1133,8 +1150,10 @@ def parse(year, doc):
     return args
 
 
-def main(year, doc=None):
+def main(year=None, doc=None):
+    """year: a key of YEARS, or None to take it from the option -year"""
     args = parse(year, doc)
+    year = args.year
     if args.status:
         return show_status(*last_batch_run(args, year), every=args.watch)
     close_runs(args)
@@ -1249,7 +1268,7 @@ def main(year, doc=None):
             "all %d samples" % len(samples), events_text(whole), sum(len(x["every"]) for x in samples), len(outputs), len(tasks),
             output_gb(tasks)))
         rows = [("Setup", RELEASE), ("Samples", lines), ("Events", share)]
-    rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % NANO[args.variables, args.part_scores][2], scores))]
+    rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % (NANO[args.variables, args.part_scores][2] + (OTHER_PATHS.get(year, 0) if args.variables == "slim" else 0)), scores))]
     gb = output_gb(tasks)
     space = None
     if args.where != "grid":

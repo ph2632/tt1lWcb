@@ -6,7 +6,7 @@ and the sites that hold a full copy on disk. It only reads: no jobs, no download
 
 Needs a valid grid proxy (X509_USER_PROXY) and /cvmfs. Examples:
     python3 A0_List_MiniAOD_Run2.py -years 2017 -only Vcb
-    python3 A0_List_MiniAOD_Run2.py -years 2016pre 2016post 2017 2018
+    python3 A0_List_MiniAOD_Run2.py -years 2016APV 2016noAPV 2017 2018
 Output: samples_<year>.json (input of A1) and a table on the screen.
 """
 import argparse
@@ -18,8 +18,8 @@ import sys
 import time
 
 CAMPAIGN = {
-    "2016pre":  "RunIISummer20UL16MiniAODAPVv2",
-    "2016post": "RunIISummer20UL16MiniAODv2",
+    "2016APV":  "RunIISummer20UL16MiniAODAPVv2",
+    "2016noAPV": "RunIISummer20UL16MiniAODv2",
     "2017":     "RunIISummer20UL17MiniAODv2",
     "2018":     "RunIISummer20UL18MiniAODv2",
 }
@@ -79,12 +79,12 @@ ZZ_TuneCP5_13TeV-pythia8
 # listed there are INVALID in DAS (checked 26 Dec 2026) and are replaced by the valid ones.
 # 2017 G and H are left out: they are special runs (5 TeV, low pileup).
 DATA = {
-    "2016pre": ["/Single%s/Run2016%s_UL2016_MiniAODv2-%s/MINIAOD" % t for t in (
+    "2016APV": ["/Single%s/Run2016%s_UL2016_MiniAODv2-%s/MINIAOD" % t for t in (
         ("Muon", "B-ver2_HIPM", "v2"), ("Muon", "C-HIPM", "v2"), ("Muon", "D-HIPM", "v2"),
         ("Muon", "E-HIPM", "v2"), ("Muon", "F-HIPM", "v2"),
         ("Electron", "B-ver2_HIPM", "v2"), ("Electron", "C-HIPM", "v2"), ("Electron", "D-HIPM", "v2"),
         ("Electron", "E-HIPM", "v5"), ("Electron", "F-HIPM", "v2"))],
-    "2016post": ["/Single%s/Run2016%s-UL2016_MiniAODv2-v2/MINIAOD" % (l, r)
+    "2016noAPV": ["/Single%s/Run2016%s-UL2016_MiniAODv2-v2/MINIAOD" % (l, r)
                  for l in ("Muon", "Electron") for r in "FGH"],
     "2017": ["/Single%s/Run2017%s-UL2017_MiniAODv2-v1/MINIAOD" % (l, r)
              for l in ("Muon", "Electron") for r in "BCDEF"],
