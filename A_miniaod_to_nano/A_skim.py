@@ -7,7 +7,9 @@ import sys
 
 # Loose on purpose: every lepton that step B can select passes. Step B applies the real cuts.
 MUON = "pt > 18 && abs(eta) < 2.5 && isLooseMuon"
-ELECTRON = "pt > 20 && abs(eta) < 2.6 && electronID('mvaEleID-Fall17-iso-V2-wpLoose')"
+# pt of the electron is the one before the energy calibration, which can differ much from Electron_pt: with pt > 20,
+# 15 of 902,244 signal events of step B were missed, with pt > 15 none (60 files, 27 Dec 2026).
+ELECTRON = "pt > 15 && abs(eta) < 2.6 && electronID('mvaEleID-Fall17-iso-V2-wpLoose')"
 # these samples keep all events: the tW overlap needs their fully hadronic part
 NO_SKIM = "/ST_tW_(top|antitop)_5f_inclusiveDecays_"
 
