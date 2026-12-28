@@ -187,6 +187,8 @@ def finish(infile, outfile, slim, layer):
 
     hidden = np.stack([flat("FatJet_gpt3hid_%03d" % i) for i in range(NHID)], axis=1)
     raw = raw_scores(hidden, np.load(layer)) if len(hidden) else np.zeros((0, NRAW), np.float32)
+    if (hidden < -999).any():   # CMSSW writes -1000 if the tagger is neither in the MiniAOD nor computed in the job
+        sys.exit("GloParT v3 has no result at all in %s" % infile)
     # a missing result comes from the pT cut in MiniAOD and shows as 0 in the central scores; anything else is an error
     empty, central = ~hidden.any(axis=1), flat("FatJet_globalParT3_QCD") == 0
     pt = flat("FatJet_pt").astype(float) * (1 - flat("FatJet_rawFactor"))
