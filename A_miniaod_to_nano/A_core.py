@@ -1485,7 +1485,8 @@ def parse(year, doc):
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch and grid: really submit the jobs")
     ap.add_argument("-status", action="store_true", help="show the state of the batch and CRAB runs that are not finished; it also sends CRAB jobs "
-                    "that failed for good or hang to batch, and prints a line for each such action")
+                    "that failed for good to batch, or repeats them on CRAB if they are many; if only a few jobs are left and hang, it "
+                    "stops the CRAB task (crab kill) and sends them to batch. Each action is shown and kept in repairs.txt")
     ap.add_argument("-resubmit", action="store_true", help="with -status and -sample: repeat the failed CRAB jobs of these samples on CRAB, not on batch")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
