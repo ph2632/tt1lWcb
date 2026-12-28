@@ -3,7 +3,7 @@
 CRAB splits the sample itself and runs every job at a site that holds its MiniAOD. A job runs cmsRun, then the same steps
 as a batch job (HLT flags, sums over all events, cuts of step B). Each job writes one complete Nano file with its own sums,
 so nothing has to be joined: <sample>_<job>.root.
--status also takes care of jobs that failed for good or hang, see rescue().
+-status also takes care of jobs that failed for good or hang, see rescue(). -status -close ends an MC sample without its last jobs.
 """
 import collections
 import getpass
@@ -31,6 +31,7 @@ MAX_BATCH = 50
 HANG = 4 * 3600         # s that the last jobs of a sample may wait or run; normal are 1 to 2 h
 AVOID = ["T3_UK_ScotGrid_GLA"]   # could not open its input files, 28 Dec 2026
 NOT_NEEDED = ["ttHToTauTau_M125"]   # failed jobs are not repeated (contained in ttHToNonbb)
+CLOSE_LOSS = 0.02       # -close: a sample may lose at most this part of its events
 GLOBAL = "root://cms-xrd-global.cern.ch/"   # finds a copy at any site
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
@@ -134,11 +135,15 @@ if __name__ == "__main__":
 # Python 2 in the CMSSW environment: files, damaged files and events read of a finished sample, from its Nano files on EOS.
 # crab report cannot tell: it gives no number of events when two jobs share a MiniAOD file, which is the normal case.
 COUNT = r"""
-import glob, re, sys
+import glob, os, re, sys
 import ROOT
 ROOT.gErrorIgnoreLevel = ROOT.kFatal
 files = [x for x in glob.glob(sys.argv[1] + "/*/*/*.root") if re.search("/%s_\d+[.]root$" % re.escape(sys.argv[2]), x)]
 bad = read = 0
+if sys.argv[3:] == ["clean"]:   # -close: what failed copies left
+    for path in [x for x in files if not os.path.getsize(x)]:
+        os.remove(path)
+        files.remove(path)
 for path in files:
     f = ROOT.TFile.Open(path)
     if not f or f.IsZombie() or f.TestBit(ROOT.TFile.kRecovered) or not f.Get("Events"):
@@ -586,6 +591,52 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
         os.rmdir(lock)
 
 
+def count_files(p, info, workdir, args, option=""):
+    """(files, damaged files, events read) of this sample on EOS; zeros if the count did not work"""
+    script = os.path.join(workdir, "count.py")
+    with open(script, "w") as f:
+        f.write(COUNT.lstrip())
+    text = in_cmssw(args, ["python %s '%s' '%s' %s" % (script, on_disk(p, info), p["name"], option)], workdir)
+    found = re.search(r"COUNTED (\d+) files, (\d+) bad, (\d+) events", text)
+    return [int(x) for x in found.groups()] if found else (0, 0, 0)
+
+
+def close_sample(p, info, workdir, args, jobs):
+    """-close: end an MC sample with the files that it has. The jobs that are left are stopped first; once none can write any
+    more (at this or a later -status), the sample is marked with its real number of events, in grid.json and in
+    A1_closed_<year>.txt. The sums of weights are those of the files, so the normalisation follows by itself."""
+    if "/Data/" in p["output"] + "/":
+        return "NOT closed: data need all files"
+    total, done = sum(jobs.values()), jobs.get("finished", 0)
+    book = rescue_book(workdir, p)
+    if not book.get("close"):
+        files, bad, read = count_files(p, info, workdir, args)
+        if p["events"] < p["whole"] or info.get("lumi_mask") or read < (1 - CLOSE_LOSS) * p["whole"]:
+            return "NOT closed: %d of %d events, at least %.0f%% are needed" % (read, p["whole"], 100 * (1 - CLOSE_LOSS))
+        book["close"] = True
+        folder = os.path.join(workdir, "rescue_" + p["name"])
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "jobs.json"), "w") as f:
+            json.dump(book, f)
+        for cluster in sorted({x[0] for x in book["batch"].values()}):
+            subprocess.run(["condor_rm", cluster], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done + jobs.get("failed", 0) + jobs.get("killed", 0) < total:
+            text = in_cmssw(args, ["%s kill -d '%s' --proxy '%s'" % (CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy)], workdir)
+            with open(os.path.join(workdir, "submit.log"), "a") as f:
+                f.write(text)
+        return "closing: jobs stopped, the next -status in ~5 min ends it"
+    if (done + jobs.get("failed", 0) + jobs.get("killed", 0) < total or
+            any(x not in ("DONE", "FAILED", "REMOVED") for x in batch_states(workdir, p, book).values())):
+        return "closing: waits until the last jobs have stopped"
+    files, bad, read = count_files(p, info, workdir, args, "clean")
+    if bad or not read:
+        return "NOT closed yet: %d damaged files in %s" % (bad, on_disk(p, info))
+    p["complete"], p["closed"] = read, [files, total]
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % info["year"]), "a") as f:
+        f.write("%s %d %d %d %d %s\n" % (p["name"], read, p["whole"], files, total, time.strftime("%Y-%m-%d_%H:%M")))
+    return "closed with %d of %d events (%.2f%% missing), %d of %d files" % (read, p["whole"], 100 - 100.0 * read / p["whole"], files, total)
+
+
 class View:
     """The CRAB part of -status, refreshed at most every REFRESH seconds."""
 
@@ -598,7 +649,7 @@ class View:
             if not self.asked:
                 print("Asking CRAB, up to a few minutes if jobs have to be repeated ...", flush=True)
             self.lines, self.asked = status_lines(self.runs, self.args), time.time()
-            self.args.resubmit = False   # once, not at every refresh
+            self.args.resubmit = self.args.close = False   # once, not at every refresh
         return self.lines, all(info["closed"] for _, info in self.runs)
 
 
@@ -615,7 +666,9 @@ def status_lines(runs, args):
         lines = ["%-40s %6s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "copy", "done", "failed")]
         for p in info["plans"]:
             if p.get("complete") or not p.get("task"):
-                lines.append("%-40s %s" % (p["name"][:40], "complete, %d events" % p["complete"] if p.get("complete") else "not submitted"))
+                lines.append("%-40s %s" % (p["name"][:40], (
+                    "complete, %d events" % p["complete"] if not p.get("closed") else "closed, %d of %d events, %d of %d files" % (
+                        p["complete"], p["whole"], p["closed"][0], p["closed"][1])) if p.get("complete") else "not submitted"))
                 continue
             text = answers[p["task"]]
             jobs = states(text)
@@ -627,6 +680,9 @@ def status_lines(runs, args):
             done, failed, running, copying = [jobs.get(x, 0) for x in ("finished", "failed", "running", "transferring")]
             line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
                                                       running, copying, done, failed)
+            if args.close and p["name"] in wanted or rescue_book(workdir, p).get("close"):
+                lines.append(line + "   " + close_sample(p, info, workdir, args, jobs))
+                continue
             asked = args.resubmit and p["name"] in wanted
             if asked and jobs.get("failed", 0) > len(rescue_book(workdir, p)["batch"]):
                 many = [x for x in failed_jobs(p, workdir, args) if x not in rescue_book(workdir, p)["batch"]]
@@ -644,12 +700,7 @@ def status_lines(runs, args):
                     actions.append("%s: job %s %s on batch, see %s" % (p["name"], bad[0][0], bad[0][1].lower(), core.near(os.path.join(
                         workdir, "rescue_" + p["name"], "%s.%d.out" % (cluster, number)))))
             if done + sum(x == "DONE" for x in batch.values()) == total:
-                script = os.path.join(workdir, "count.py")
-                with open(script, "w") as f:
-                    f.write(COUNT.lstrip())
-                text = in_cmssw(args, ["python %s '%s' '%s'" % (script, on_disk(p, info), p["name"])], workdir)
-                found = re.search(r"COUNTED (\d+) files, (\d+) bad, (\d+) events", text)
-                files, bad, read = [int(x) for x in found.groups()] if found else (0, 0, 0)
+                files, bad, read = count_files(p, info, workdir, args)
                 # a test with -events ends at a lumi section; with a lumi mask the expected number is not known
                 if files == total and not bad and (read == p["whole"] or read and (p["events"] < p["whole"] or info.get("lumi_mask"))):
                     p["complete"] = read
