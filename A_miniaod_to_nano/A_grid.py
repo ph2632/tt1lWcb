@@ -3,6 +3,7 @@
 CRAB splits the sample itself and runs every job at a site that holds its MiniAOD. A job runs cmsRun, then the same steps
 as a batch job (HLT flags, sums over all events, cuts of step B). Each job writes one complete Nano file with its own sums,
 so nothing has to be joined: <sample>_<job>.root.
+-status also takes care of jobs that failed for good or hang, see rescue().
 """
 import collections
 import getpass
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -23,6 +25,12 @@ MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MAX_EVENTS = 500000     # per job, up to 15 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
 CALLS = 4               # crab status calls at the same time
+REFRESH = 300           # s; with -watch, CRAB is not asked more often
+# -status sends jobs that failed for good, or hang, to batch if there are at most so many in a sample
+MAX_BATCH = 50
+HANG = 4 * 3600         # s that the last jobs of a sample may wait or run; normal are 1 to 2 h
+NOT_NEEDED = ["ttHToTauTau_M125"]   # failed jobs are not repeated (contained in ttHToNonbb)
+GLOBAL = "root://cms-xrd-global.cern.ch/"   # finds a copy at any site
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
 # for each event in the final file (ttW, 0.069 with 12.8% kept, includes the events that only pass the early cuts)
@@ -141,6 +149,54 @@ for path in files:
 print("COUNTED %d files, %d bad, %d events" % (len(files), bad, read))
 """
 
+# One CRAB job on batch, from the folder that crab preparelocal writes: same files, lumi sections, code and file name.
+RESCUE = r"""#!/bin/bash
+# usage: rescue.sh <job> <archive on EOS> <file on EOS> <output of the job> <maximum minutes of one try>
+if [ "$IN_EL7" != "1" ]; then
+    export IN_EL7=1
+    exec @CONTAINER@ --command-to-run /bin/bash "$0" "$@"
+fi
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/A1_XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+cd "$WORK"
+for TRY in 1 2; do
+    rm -rf job
+    xrdcp -s -f "$2" job.tgz && tar xzf job.tgz || exit 1
+    echo "try $TRY on $(hostname), $(date)"
+    (cd job && timeout $((60 * $5)) env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin X509_USER_PROXY="$X509_USER_PROXY" \
+        bash -c "source /cvmfs/cms.cern.ch/cmsset_default.sh; bash run_job.sh $1") 2>&1 | tail -n 200
+    CODE=$(cat job/jobReport.exitCode.txt 2> /dev/null)
+    echo "exit code of the job: ${CODE:-none}"
+    [ "$CODE" = 0 ] && [ -s "job/$4" ] && break
+    [ $TRY = 1 ] || exit 1
+    sleep 60
+done
+SERVER=${3%%//eos/*}
+FILE=/eos/${3#*//eos/}
+xrdcp -s -f -p --cksum adler32 "job/$4" "$3.part" || exit 1
+xrdfs "$SERVER" rm "$FILE" 2> /dev/null   # what a failed copy of CRAB may have left
+xrdfs "$SERVER" mv "$FILE.part" "$FILE" && echo "written: $3"
+"""
+
+RESCUE_SUB = """universe = vanilla
+executable = %(folder)s/rescue.sh
+arguments = $(job) %(archive)s $(target) %(output)s %(minutes)d
+transfer_output_files = ""
+should_transfer_files = YES
+use_x509userproxy = true
+x509userproxy = %(proxy)s
+MY.SendCredential = True
+request_memory = 3000
++MaxRuntime = %(seconds)d
+max_retries = 1
+output = $(ClusterId).$(ProcId).out
+error = $(ClusterId).$(ProcId).err
+log = $(ClusterId).log
+queue job, target from (
+%(queue)s
+)
+"""
+
 CONFIG = """from CRABClient.UserUtilities import config
 config = config()
 config.General.requestName = %(request)r
@@ -183,16 +239,18 @@ def plan(sample, args):
 def in_cmssw(args, lines, folder, ask=False):
     """Run shell lines in the CMSSW environment of the el7 container. Returns their output or, with ask (the user
     can type an answer in the terminal), the exit code."""
-    script = os.path.join(folder, "crab_commands.sh")
-    with open(script, "w") as f:
+    number, script = tempfile.mkstemp(prefix="crab_commands_", suffix=".sh", dir=folder)   # two -status can run at the same time
+    with os.fdopen(number, "w") as f:
         f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nset -e\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
                 "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
     command = [core.CONTAINER, "--command-to-run", "/bin/bash", script]
-    if ask:
-        return subprocess.call(command)
-    p = subprocess.run(command, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, errors="replace")
-    return p.stdout
+    try:
+        if ask:
+            return subprocess.call(command)
+        return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              universal_newlines=True, errors="replace").stdout
+    finally:
+        os.remove(script)
 
 
 def crab_login(args, folder):
@@ -355,12 +413,189 @@ def ask_crab(runs, args):
     return answers
 
 
-def show_status(runs, args):
+def failed_jobs(p, workdir, args):
+    text = in_cmssw(args, ["%s status -d '%s' --proxy '%s' --json" % (CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy)], workdir)
+    found = [x for x in text.splitlines() if x.startswith("{")]
+    return sorted((j for j, x in json.loads(found[0]).items() if x["State"] == "failed"), key=int) if found else []
+
+
+def rescue_book(workdir, p):
+    """What rescue() did for this sample: {"batch": {job: [cluster, number]}, "again": [jobs], "killed": bool}"""
+    path = os.path.join(workdir, "rescue_" + p["name"], "jobs.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            return json.load(f)
+    return {"batch": {}, "again": [], "killed": False}
+
+
+def batch_states(workdir, p, book):
+    """{job: state} of the jobs of this sample that rescue() sent to batch"""
+    result, logs = {}, {}
+    for job, (cluster, number) in book["batch"].items():
+        if cluster not in logs:
+            size = 1 + max(n for c, n in book["batch"].values() if c == cluster)
+            logs[cluster] = core.job_states(os.path.join(workdir, "rescue_" + p["name"], cluster + ".log"), size)
+        result[job] = logs[cluster][number]["state"]
+    return result
+
+
+def crab_resubmit(p, jobs, avoid, workdir, args):
+    """crab resubmit for these jobs; True if the server accepted."""
+    text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s' --jobids %s%s" % (
+        CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy, ",".join(jobs),
+        " --siteblacklist " + ",".join(avoid) if avoid else "")], workdir)
+    with open(os.path.join(workdir, "submit.log"), "a") as f:
+        f.write(text)
+    return "Please use ' crab status '" in text   # printed only then
+
+
+def to_batch(p, jobs, info, workdir, args):
+    """Send these CRAB jobs to batch. Returns the cluster, or None."""
+    folder = os.path.join(workdir, "rescue_" + p["name"])
+    scratch = tempfile.mkdtemp(prefix="A1_rescue_")
+    try:
+        local = os.path.join(scratch, "job")
+        text = in_cmssw(args, ["%s preparelocal -d '%s' --proxy '%s' --destdir '%s'" % (
+            CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy, local)], workdir)
+        try:
+            # CRAB's own list of files, with addresses that work at CERN; run_job.sh takes this one before that in the archive
+            with tarfile.open(os.path.join(local, "input_files.tar.gz")) as t:
+                members = {os.path.basename(m.name): m for m in t.getmembers()}
+                for job in jobs:
+                    name = "job_input_file_list_%s.txt" % job
+                    with open(os.path.join(local, name), "w") as f:
+                        f.write(t.extractfile(members[name]).read().decode().replace("/store/", GLOBAL + "/store/"))
+        except (OSError, KeyError, tarfile.TarError) as error:
+            with open(os.path.join(workdir, "submit.log"), "a") as f:
+                f.write("%s\ncrab preparelocal, %s: %r\n" % (text, p["name"], error))
+            return None
+        packed = shutil.make_archive(os.path.join(scratch, "packed"), "gztar", scratch, "job")
+        store = os.path.join(core.area(info["store"]), info["year"], "tmp", "rescue")
+        os.makedirs(store, exist_ok=True)
+        archive = os.path.join(store, "%s_%s.tgz" % (p["request"], time.strftime("%Y%m%d_%H%M%S")))
+        shutil.copyfile(packed, archive)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    # the folder of CRAB for this task: .../<date and time of the task>/0000/
+    target = os.path.join(on_disk(p, info), p["task"].split(":")[0])
+    queue = []
+    for job in jobs:
+        place = os.path.join(target, "%04d" % (int(job) // 1000))
+        os.makedirs(place, exist_ok=True)
+        queue.append("%s %s" % (job, core.on_eos(os.path.join(place, "%s_%s.root" % (p["name"], job)))))
+    with open(os.path.join(folder, "rescue.sh"), "w") as f:
+        f.write(RESCUE.replace("@CONTAINER@", core.CONTAINER))
+    os.chmod(os.path.join(folder, "rescue.sh"), 0o755)
+    with open(os.path.join(folder, "rescue.sub"), "w") as f:
+        f.write(RESCUE_SUB % {"folder": folder, "archive": core.on_eos(archive), "output": p["name"] + ".root", "proxy": args.proxy,
+                              "minutes": p["minutes"], "seconds": 2 * 60 * p["minutes"] + 3600, "queue": "\n".join(queue)})
+    done = subprocess.run(["condor_submit", "rescue.sub"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    with open(os.path.join(workdir, "submit.log"), "a") as f:
+        f.write(done.stdout)
+    found = re.search(r"submitted to cluster (\d+)", done.stdout)
+    return found.group(1) if found else None
+
+
+def on_disk(p, info):
+    """/store/user/<you>/... of CRAB is the area of this storage on EOS"""
+    return os.path.join(os.path.dirname(core.area(info["store"])), p["output"].split("/", 4)[4])
+
+
+def rescue(p, info, workdir, args, jobs):
+    """Jobs that failed for good (CRAB has repeated them itself where it can) go to batch if they are few. If they are many,
+    CRAB repeats them once without the sites where they failed. If only a few jobs are left and hang, the CRAB task is
+    stopped (single jobs cannot be), and they go to batch at the next -status. Returns lines that say what was done."""
+    total, done = sum(jobs.values()), jobs.get("finished", 0)
+    book = rescue_book(workdir, p)
+    lost = jobs.get("failed", 0) + (jobs.get("killed", 0) if book["killed"] else 0) - len(book["batch"])
+    left = total - done - jobs.get("failed", 0) - jobs.get("killed", 0)
+    tail = 0 < left <= min(MAX_BATCH, max(2, total // 20)) and not book["killed"] and not lost
+    if lost <= 0 and not tail:
+        return []
+    folder = os.path.join(workdir, "rescue_" + p["name"])
+    lock = os.path.join(folder, "lock")
+    os.makedirs(folder, exist_ok=True)
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 1800:   # left by a -status that was stopped
+            os.rmdir(lock)
+        os.mkdir(lock)
+    except OSError:
+        return ["%s: another -status is working on it" % p["name"]]
+    try:
+        book, project = rescue_book(workdir, p), os.path.join(p["area"], "crab_" + p["request"])
+        text = in_cmssw(args, ["%s status -d '%s' --proxy '%s' --json" % (CRAB, project, args.proxy)], workdir)
+        try:
+            details = json.loads(next(x for x in text.splitlines() if x.startswith("{")))
+        except (StopIteration, ValueError):
+            return ["%s: no details from CRAB, next -status tries again" % p["name"]]
+        lost = sorted((j for j, x in details.items() if j not in book["batch"] and (
+            x["State"] == "failed" or x["State"] == "killed" and book["killed"])), key=int)
+        lines = []
+        if len(lost) + len(book["batch"]) > MAX_BATCH:
+            if time.time() - book.get("time", 0) < 1800:   # CRAB needs some minutes to take them up
+                return ["%s: failed jobs were repeated on CRAB less than 30 min ago" % p["name"]]
+            if set(lost) & set(book["again"]):
+                return ["%s: %d jobs failed again on CRAB, too many for batch: look at the site" % (p["name"], len(lost))]
+            sites = collections.Counter(([y for y in details[j].get("SiteHistory", []) if y != "Unknown"] or ["?"])[-1] for j in lost)
+            avoid = sorted(x for x, n in sites.items() if x != "?" and n >= 0.1 * len(lost))
+            others = [x for x, _, full in core.list_sites(p["dataset"]) if full and x not in avoid and re.match("T[12]_", x)]
+            if not others:
+                return ["%s: %d jobs failed, and the only sites with the sample are %s: not repeated" % (p["name"], len(lost), ", ".join(avoid))]
+            if crab_resubmit(p, lost, avoid, workdir, args):
+                book["again"] += lost
+                book["time"] = time.time()
+                lines.append("%s: %d failed jobs repeated on CRAB without %s" % (p["name"], len(lost), ", ".join(avoid)))
+            else:
+                lines.append("%s: CRAB refused to repeat %d failed jobs, see submit.log" % (p["name"], len(lost)))
+        elif lost:
+            cluster = to_batch(p, lost, info, workdir, args)
+            if cluster:
+                book["batch"].update({job: [cluster, n] for n, job in enumerate(lost)})
+                lines.append("%s: %d jobs of CRAB sent to batch; to undo: condor_rm %s" % (p["name"], len(lost), cluster))
+            else:
+                lines.append("%s: %d failed jobs could not be sent to batch, see submit.log" % (p["name"], len(lost)))
+        elif tail:
+            rest = [x for x in details.values() if x["State"] not in ("finished", "failed", "killed")]
+            since = [max([t for t in (x.get("StartTimes") if x["State"] in ("running", "transferring") else None) or x.get("SubmitTimes") or []
+                          if t > 0] or [time.time()]) for x in rest]
+            if rest and time.time() - max(since) > HANG:
+                text = in_cmssw(args, ["%s kill -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
+                with open(os.path.join(workdir, "submit.log"), "a") as f:
+                    f.write(text)
+                book["killed"] = True
+                lines.append("%s: the last %d jobs hang for over %d h; CRAB stopped, the next -status sends them to batch" % (
+                    p["name"], len(rest), HANG // 3600))
+        with open(os.path.join(folder, "jobs.json"), "w") as f:
+            json.dump(book, f)
+        return lines
+    finally:
+        os.rmdir(lock)
+
+
+class View:
+    """The CRAB part of -status, refreshed at most every REFRESH seconds."""
+
+    def __init__(self, args):
+        self.args, self.runs, self.asked, self.lines = args, open_runs(args), 0, []
+
+    def look(self):
+        """Lines, and True if nothing is open any more"""
+        if self.runs and time.time() - self.asked > REFRESH:
+            self.lines, self.asked = status_lines(self.runs, self.args), time.time()
+            self.args.resubmit = False   # once, not at every refresh
+        return self.lines, all(info["closed"] for _, info in self.runs)
+
+
+def status_lines(runs, args):
     """One line per sample. A sample is complete when all jobs finished and its files on EOS hold all its events."""
     wanted = re.split(r"[\s,]+", " ".join(args.sample or []))
     answers = ask_crab(runs, args)
+    result = []
     for workdir, info in runs:
-        print(core.banner("CRAB   %s   %s" % (info["year"], os.path.basename(workdir))))
+        if info.get("closed"):
+            continue
+        actions = []
+        result.append(core.banner("CRAB   %s   %s" % (info["year"], os.path.basename(workdir))))
         lines = ["%-40s %6s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "copy", "done", "failed")]
         for p in info["plans"]:
             if p.get("complete") or not p.get("task"):
@@ -377,13 +612,21 @@ def show_status(runs, args):
             done, failed, running, copying = [jobs.get(x, 0) for x in ("finished", "failed", "running", "transferring")]
             line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
                                                       running, copying, done, failed)
-            if done == total:
+            if jobs.get("failed", 0) and args.resubmit and p["name"] in wanted:
+                many = [x for x in failed_jobs(p, workdir, args) if x not in rescue_book(workdir, p)["batch"]]
+                line += "   sent again" if many and crab_resubmit(p, many, [], workdir, args) else "   NOT sent again, see submit.log"
+            elif p["name"] in NOT_NEEDED:
+                line += "   not needed, nothing to do"
+            else:
+                actions += rescue(p, info, workdir, args, jobs)
+            batch = batch_states(workdir, p, rescue_book(workdir, p))
+            if batch:
+                line += "   on batch: %s" % ", ".join("%d %s" % (n, x.lower()) for x, n in collections.Counter(batch.values()).items())
+            if done + sum(x == "DONE" for x in batch.values()) == total:
                 script = os.path.join(workdir, "count.py")
                 with open(script, "w") as f:
                     f.write(COUNT.lstrip())
-                # /store/user/<you>/... of CRAB is the area of this storage on EOS
-                folder = os.path.join(os.path.dirname(core.area(info["store"])), p["output"].split("/", 4)[4])
-                text = in_cmssw(args, ["python %s '%s' '%s'" % (script, folder, p["name"])], workdir)
+                text = in_cmssw(args, ["python %s '%s' '%s'" % (script, on_disk(p, info), p["name"])], workdir)
                 found = re.search(r"COUNTED (\d+) files, (\d+) bad, (\d+) events", text)
                 files, bad, read = [int(x) for x in found.groups()] if found else (0, 0, 0)
                 # a test with -events ends at a lumi section; with a lumi mask the expected number is not known
@@ -391,17 +634,9 @@ def show_status(runs, args):
                     p["complete"] = read
                 line += "   %s %d of %d events, %d of %d files%s" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"],
                                                                      files, total, ", %d damaged" % bad if bad else "")
-            elif failed:
-                if args.resubmit and p["name"] in wanted:
-                    text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
-                    with open(os.path.join(workdir, "submit.log"), "a") as f:
-                        f.write(text)
-                    line += "   sent again" if "Please use ' crab status '" in text else (
-                        "   RESUBMIT FAILED: %s" % " ".join(text.splitlines()[-2:]))
-                else:
-                    line += "   to repeat them: -status -resubmit -sample %s" % p["name"]
             lines.append(line)
-        core.table([("Samples", lines)])
-        info["closed"] = all(p.get("complete") for p in info["plans"])
+        result += core.table_lines([("Samples", lines)] + ([("Repairs", actions)] if actions else []))
+        info["closed"] = all(p.get("complete") or p["name"] in NOT_NEEDED for p in info["plans"])
         with open(os.path.join(workdir, "grid.json"), "w") as f:
             json.dump(info, f, indent=1)
+    return result

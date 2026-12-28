@@ -1317,17 +1317,20 @@ def status_lines(workdir, log, tasks):
     return top + [("--[end]" + "-" * 6 + " %s " % bottom).ljust(WIDTH, "-")], ended
 
 
-def show_status(runs, every):
-    """Print the state of the jobs of these runs [(folder, log, tasks)]; on a terminal, refresh it
-    in place until all jobs have ended. Then merge what the jobs left unmerged."""
-    priority = batch_priority()   # asked once, not at every refresh
+def show_status(runs, every, grid):
+    """Print the state of the jobs of these runs [(folder, log, tasks)], after the lines of grid(), the CRAB runs; on a
+    terminal, refresh it in place until all jobs have ended. Then merge what the jobs left unmerged."""
+    priority = batch_priority() if runs else []   # asked once, not at every refresh
+    done = []   # batch runs that have ended; those of CRAB may still be open
 
     def look():
+        first, crab_ended = grid()
         views = [status_lines(*x) for x in runs]
-        return priority + [x for lines, _ in views for x in lines], all(ended for _, ended in views)
+        done[:] = [x for x, (_, ended) in zip(runs, views) if ended]
+        return first + priority + [x for lines, _ in views for x in lines], crab_ended and all(ended for _, ended in views)
 
     def merge():
-        for workdir, log, tasks in runs:
+        for workdir, log, tasks in done:
             merge_leftovers(workdir, tasks)
 
     raised = raise_limits(runs)
@@ -1336,8 +1339,7 @@ def show_status(runs, every):
     lines, ended = look()
     if not sys.stdout.isatty() or not every or ended:
         print("\n".join(lines))
-        if ended:
-            merge()
+        merge()
         return
     # Do not show typed keys: an Enter would move the cursor and leave copies of the table behind.
     keep = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
@@ -1361,8 +1363,7 @@ def show_status(runs, every):
     finally:
         if keep:
             termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, keep)
-    if ended:
-        merge()
+    merge()
 
 
 def merge_leftovers(workdir, tasks):
@@ -1483,8 +1484,9 @@ def parse(year, doc):
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
     ap.add_argument("-submit", action="store_true", help="batch and grid: really submit the jobs")
-    ap.add_argument("-status", action="store_true", help="show the state of the batch runs that are not finished")
-    ap.add_argument("-resubmit", action="store_true", help="with -status and -sample: repeat the failed CRAB jobs of these samples")
+    ap.add_argument("-status", action="store_true", help="show the state of the batch and CRAB runs that are not finished; it also sends CRAB jobs "
+                    "that failed for good or hang to batch, and prints a line for each such action")
+    ap.add_argument("-resubmit", action="store_true", help="with -status and -sample: repeat the failed CRAB jobs of these samples on CRAB, not on batch")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
     ap.add_argument("-sample", nargs="+", metavar="NAME",
@@ -1555,11 +1557,9 @@ def main(year=None, doc=None):
     os.environ["X509_USER_PROXY"] = args.proxy
     if args.status:
         import A_grid
-        grid = A_grid.open_runs(args)
-        if grid:
-            A_grid.show_status(grid, args)
-        if not grid or glob.glob(os.path.join(args.workdir, "*_batch_*")):
-            show_status(open_batch_runs(args), args.watch)
+        grid = A_grid.View(args)
+        batch = open_batch_runs(args) if not grid.runs or glob.glob(os.path.join(args.workdir, "*_batch_*")) else []
+        show_status(batch, args.watch, grid.look)
         return
     close_runs(args)
     steps = Steps()
