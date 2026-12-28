@@ -1,6 +1,6 @@
 """Shared code of the A1 scripts: MiniAODv2 -> custom NanoAODv9 (NanoTuples).
 
-A1_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
+01_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
 One "task" is one MiniAOD file, or a block of events of it. The same worker script runs a
 task on lxplus (-where local) or on HTCondor (-where batch). -where grid makes one CRAB
 task per sample from the same cmsRun configuration, see A_grid.py.
