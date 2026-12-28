@@ -503,11 +503,11 @@ def on_disk(p, info):
     return os.path.join(os.path.dirname(core.area(info["store"])), p["output"].split("/", 4)[4])
 
 
-def rescue(p, info, workdir, args, jobs):
+def rescue(p, info, workdir, args, jobs, may_stop=False):
     """Jobs that failed for good (CRAB has repeated them itself where it can) go to batch if they are few. If they are many,
-    CRAB repeats them once without the sites where they failed. If only a few jobs are left and hang, the CRAB task is
-    stopped (single jobs cannot be), and they go to batch at the next -status. What is done goes to repairs.txt, of which
-    -status shows the end; returns what else the user should know."""
+    CRAB repeats them once without the sites where they failed. If only a few jobs are left and hang, -status says so;
+    with may_stop (-resubmit) the CRAB task is stopped (single jobs cannot be), and they go to batch at the next -status.
+    What is done goes to repairs.txt, of which -status shows the end; returns what else the user should know."""
     total, done = sum(jobs.values()), jobs.get("finished", 0)
     book = rescue_book(workdir, p)
     lost = jobs.get("failed", 0) + (jobs.get("killed", 0) if book["killed"] else 0) - len(book["batch"])
@@ -567,6 +567,9 @@ def rescue(p, info, workdir, args, jobs):
             over = [time.time() - max([t for t in x.get("StartTimes" if x["State"] in ("running", "transferring") else "SubmitTimes") or []
                                        if t > 0] or [time.time()]) - (max(HANG, 60 * p["minutes"]) if x["State"] == "running" else HANG)
                     for x in rest]
+            if rest and min(over) > 0 and not may_stop:
+                return ["%s: the last %d jobs hang (over %d h). To stop CRAB for this sample and send them to batch: "
+                        "-status -resubmit -sample %s" % (p["name"], len(rest), HANG // 3600, p["name"])]
             if rest and min(over) > 0:
                 text = in_cmssw(args, ["%s kill -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                 with open(os.path.join(workdir, "submit.log"), "a") as f:
@@ -614,7 +617,6 @@ def status_lines(runs, args):
             if p.get("complete") or not p.get("task"):
                 lines.append("%-40s %s" % (p["name"][:40], "complete, %d events" % p["complete"] if p.get("complete") else "not submitted"))
                 continue
-            project = os.path.join(p["area"], "crab_" + p["request"])
             text = answers[p["task"]]
             jobs = states(text)
             total = sum(jobs.values())
@@ -625,13 +627,14 @@ def status_lines(runs, args):
             done, failed, running, copying = [jobs.get(x, 0) for x in ("finished", "failed", "running", "transferring")]
             line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
                                                       running, copying, done, failed)
-            if jobs.get("failed", 0) and args.resubmit and p["name"] in wanted:
+            asked = args.resubmit and p["name"] in wanted
+            if asked and jobs.get("failed", 0) > len(rescue_book(workdir, p)["batch"]):
                 many = [x for x in failed_jobs(p, workdir, args) if x not in rescue_book(workdir, p)["batch"]]
                 line += "   sent again" if many and crab_resubmit(p, many, [], workdir, args) else "   NOT sent again, see submit.log"
             elif p["name"] in NOT_NEEDED:
                 line += "   not needed, nothing to do"
             else:
-                actions += rescue(p, info, workdir, args, jobs)
+                actions += rescue(p, info, workdir, args, jobs, asked)
             batch = batch_states(workdir, p, rescue_book(workdir, p))
             if batch:
                 line += "   on batch: %s" % ", ".join("%d %s" % (n, x.lower()) for x, n in collections.Counter(batch.values()).items())
