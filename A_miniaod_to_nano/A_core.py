@@ -1562,14 +1562,15 @@ def main(year=None, doc=None):
     os.environ["X509_USER_PROXY"] = args.proxy
     if args.status:
         import A_grid
-        grid = A_grid.View(args)
-        batch = open_batch_runs(args) if not grid.runs or glob.glob(os.path.join(args.workdir, "*_batch_*")) else []
         import A_join
+        grid = A_grid.View(args)
         lines = A_join.status(args)
         if lines:
             table([("Joining files", lines)])
-            if not grid.runs and not glob.glob(os.path.join(args.workdir, "*_batch_*")):
-                return
+        some = bool(glob.glob(os.path.join(args.workdir, "*_batch_*")))
+        if lines and not grid.runs and not some:
+            return
+        batch = open_batch_runs(args) if some or not grid.runs else []
         show_status(batch, args.watch, grid.look)
         return
     close_runs(args)

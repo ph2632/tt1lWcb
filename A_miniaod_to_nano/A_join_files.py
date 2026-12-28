@@ -3,7 +3,7 @@
     python A_join_files.py join  <joined file> <list of files>          make one joined file and compare it with its inputs
     python A_join_files.py count <list of files>                        events kept, events read and files, for the final check
 
-All events are kept, the histograms with the sums over all events are added, and the trees Runs and LumiBlocks keep every
+All events are kept, the histograms with the sums over all events are added, and the trees Runs and LuminosityBlocks keep every
 entry. Files with 0 events give only their sums. The joined file is written only if nothing differs from the inputs."""
 from __future__ import print_function
 import collections
@@ -16,7 +16,7 @@ import ROOT
 ROOT.gROOT.SetBatch(True)
 ROOT.gErrorIgnoreLevel = ROOT.kError
 ROOT.PyConfig.IgnoreCommandLineOptions = True
-TREES = ("Events", "Runs", "LumiBlocks")
+TREES = ("Events", "Runs", "LuminosityBlocks")
 DROP = ("ParameterSets", "MetaData")   # the cmsRun configuration, 2.4 MB per file
 LABEL = ("tag", "untagged")            # the release; hadd would keep one per file
 CLUSTER = 1000      # events: smaller blocks than this (small inputs) are written again as larger ones, which read faster
@@ -180,11 +180,10 @@ def join(target, sources):
     left_out = prepare(local)
     if left_out:
         print("not in all files, left out: %s" % ", ".join(left_out))
-    with open("inputs.txt", "w") as f:
-        f.write("\n".join(local) + "\n")
-    # as the first file one with events, and the same compression as the inputs
+    # -fk: overwrite, and the same compression as the inputs. ROOT 6.14 takes neither -f with it nor @list, and then ends
+    # with code 0 without some of the files; the comparison below would find that. It has also hung once.
     with open("hadd.log", "w") as log:
-        code = subprocess.call(["hadd", "-f", "-fk", "-n", "50", "joined.root", "@inputs.txt"], stdout=log, stderr=subprocess.STDOUT)
+        code = subprocess.call(["timeout", "3600", "hadd", "-fk", "-n", "50", "joined.root"] + local, stdout=log, stderr=subprocess.STDOUT)
     if code:
         sys.exit("hadd failed:\n" + open("hadd.log").read()[-3000:])
     again = larger_blocks("joined.root")
