@@ -105,10 +105,25 @@ def open_runs(args):
     return runs
 
 
+def states_of(x, folder, info):
+    """The states of the jobs of one sample of a run"""
+    jobs = core.job_states(os.path.join(folder, "log", info["cluster"] + ".log"), sum(len(y["parts"]) for y in info["samples"]))
+    return [jobs[n] for n in x["jobs"]]
+
+
 def run(samples, year, args):
     """Submit the jobs for these samples, or only show the plan without -submit."""
     import A_grid
-    busy = {x["name"] for _, info in open_runs(args) if info["year"] == year for x in info["samples"]}
+    busy, again = set(), []
+    for folder, info in open_runs(args):
+        for x in info["samples"] if info["year"] == year else ():
+            states = {y["state"] for y in states_of(x, folder, info)}
+            if x.get("done"):
+                continue
+            if states <= {"DONE", "FAILED", "REMOVED"} and states != {"DONE"}:   # ended without all its files: may be joined again
+                again.append((folder, x["name"]))
+            else:
+                busy.add(x["name"])
     in_queue = core.in_queue(args)
     on_grid = {p["name"] for _, info in A_grid.open_runs(args) if info["year"] == year for p in info["plans"] if p.get("task") and not p.get("complete")}
     plan, rows = [], []
@@ -170,6 +185,13 @@ def run(samples, year, args):
         sys.exit("\ncondor_submit failed:\n" + p.stdout)
     with open(os.path.join(folder, "join.json"), "w") as f:
         json.dump({"year": year, "tag": args.tag, "cluster": found.group(1), "samples": plan}, f, indent=1)
+    for old, name in again:   # the earlier run gives up the samples that are joined again now
+        if name in {x["name"] for x in plan}:
+            with open(os.path.join(old, "join.json")) as f:
+                info = json.load(f)
+            info["samples"] = [dict(x, done=True) if x["name"] == name else x for x in info["samples"]]
+            with open(os.path.join(old, "join.json"), "w") as f:
+                json.dump(info, f, indent=1)
     core.table([("Submitted", "%d jobs, cluster %s. When they have ended, -status checks and exchanges the files" % (jobs, found.group(1)))])
 
 
@@ -214,6 +236,10 @@ def exchange(x, info, folder, args):
         gone = os.path.join(away, os.path.basename(f))
         if os.path.exists(gone):
             os.remove(gone)
+    for path in sorted({os.path.dirname(f) for f in small} - {x["outdir"]}):   # empty folders of CRAB
+        while len(path) > len(x["outdir"]) and os.path.isdir(path) and not os.listdir(path):
+            os.rmdir(path)
+            path = os.path.dirname(path)
     shutil.rmtree(x["tmp"])
     return "%s: %d files joined into %d, all %d events there" % (x["name"], len(small), len(new), found[2])
 
@@ -231,11 +257,11 @@ def status(args):
             lines.append("another -status is working on %s" % os.path.basename(folder))
             continue
         try:
-            jobs = core.job_states(os.path.join(folder, "log", info["cluster"] + ".log"), sum(len(x["parts"]) for x in info["samples"]))
             for x in info["samples"]:
                 if x.get("done"):
                     continue
-                states = collections.Counter(jobs[n]["state"] for n in x["jobs"])
+                jobs = states_of(x, folder, info)
+                states = collections.Counter(y["state"] for y in jobs)
                 if set(states) == {"DONE"}:
                     lines.append(exchange(x, info, folder, args))
                     x["done"] = not os.path.exists(x["tmp"])
@@ -243,7 +269,7 @@ def status(args):
                         json.dump(info, f, indent=1)
                 else:
                     lines.append("%s: %s" % (x["name"], ", ".join("%d %s" % (k, s.lower()) for s, k in states.items())))
-                    bad = [n for n in x["jobs"] if jobs[n]["state"] in ("FAILED", "REMOVED", "HELD")]
+                    bad = [n for n, y in zip(x["jobs"], jobs) if y["state"] in ("FAILED", "REMOVED", "HELD")]
                     if bad:
                         lines[-1] += ", see %s" % core.near(os.path.join(folder, "log", "%s.%d.err" % (info["cluster"], bad[0])))
         finally:
