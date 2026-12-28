@@ -61,7 +61,7 @@ SKIMMED = 2.7
 READ, EARLY = 0.07, 2.1
 OTHER_PATHS = {"2016APV": -19, "2016noAPV": -19, "2018": -7}   # HLT paths of the slim MC, relative to 2017
 WIDTH = 100
-SLOW_NODES = ["b9p18p8103.cern.ch", "b9p17p4257.cern.ch"]   # batch nodes where jobs were 20 times slower or more, 27 Dec 2026
+SLOW_NODES = ["b9p18p8103.cern.ch", "b9p17p4257.cern.ch", "b9g34p3712.cern.ch"]   # batch nodes where jobs were much slower than elsewhere, 27 and 28 Dec 2026
 PRIORITY_HALFLIFE = 24  # h, from the configuration on lxplus
 TAILS = 10             # with more running jobs than this, -status does not read their live logs
 # Automatic split of a batch run, see split_size().
