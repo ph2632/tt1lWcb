@@ -75,7 +75,7 @@ READERS_PER_SITE = {"T1": 600, "T2": 300, "T2_ES_CIEMAT": 300}   # jobs that rea
 # Sites that can be asked directly with /store/test/xrootd/<site>/store/..., tested on 27 Dec 2026.
 DIRECT_SITES = """T1_DE_KIT T1_FR_CCIN2P3 T1_IT_CNAF T1_UK_RAL T1_US_FNAL T2_BE_IIHE T2_BR_SPRACE T2_CH_CERN T2_CH_CSCS
  T2_FR_GRIF T2_FR_IPHC T2_IT_Bari T2_IT_Legnaro T2_RU_JINR T2_UK_London_IC T2_UK_SGrid_RALPP
- T2_US_Florida T2_US_Nebraska T2_US_Vanderbilt""".split()   # Wisconsin refuses the xrootd client of CMSSW, Pisa is slow or does not answer, DESY is slow
+ T2_US_Nebraska T2_US_Vanderbilt""".split()   # Florida did not open files (28 Dec), Wisconsin refuses the xrootd client of CMSSW, Pisa is slow or does not answer, DESY is slow
 MAX_TOGETHER = 5000    # jobs of all runs together, when -status raises the number of jobs at once
 JOBS_PER_FILE = 20     # jobs that read the same MiniAOD file there
 OPENS_PER_S = 1.0      # the first jobs open their input spread over this rate at each site, at most MAX_DELAY
@@ -1747,6 +1747,9 @@ def main(year=None, doc=None):
         used = collections.Counter(t["site"] for t in tasks)
         rows.append(("Read from", ", ".join("%s %d%%" % (x, round(100.0 * n / len(tasks))) for x, n in used.most_common(5)) +
                      (" and %d more sites" % (len(used) - 5) if len(used) > 5 else "")))
+        slow = sorted({t["sample"] for t in tasks if t["site"] not in DIRECT_SITES})
+        if slow:
+            rows.append(("Warning", ["no site that batch jobs can read well has all files of these; better on CRAB (-where grid):"] + slow))
         if already or busy or processed:
             rows.append(("Skipped", "Nano files: " + ", ".join("%d %s" % (n, x) for n, x in (
                 (already, "exist"), (len(busy), "are being made by earlier jobs"), (len(processed), "have their trees or skim")) if n)))
