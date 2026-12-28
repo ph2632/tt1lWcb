@@ -21,6 +21,7 @@ JOB_HOURS = 2.0         # wanted length of a job: longer means fewer files, shor
 MAX_JOBS = 9000         # per sample; CRAB takes at most 10000
 MAX_EVENTS = 500000     # per job, up to 15 MiniAOD files: a failed job then loses less
 MEMORY = 2500           # MB; batch jobs peaked at 1.8 to 2.0 GB, and CRAB's default of 2000 leaves no room
+CALLS = 4               # crab status calls at the same time
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
 # for each event in the final file (ttW, 0.069 with 12.8% kept, includes the events that only pass the early cuts)
@@ -327,9 +328,38 @@ def states(text):
     return collections.OrderedDict((name, int(n)) for name, n in re.findall(r"^(?:Jobs status:)?\s*(\w+)\s+[\d.]+%\s+\(\s*(\d+)/\d+\)", part, re.M))
 
 
+def ask_crab(runs, args):
+    """{task: output of crab status} for all open samples, a few at a time in one container: a call takes ~5 s, mostly waiting."""
+    open_ones = [(os.path.join(p["area"], "crab_" + p["request"]), p["task"]) for _, info in runs for p in info["plans"]
+                 if p.get("task") and not p.get("complete")]
+    if not open_ones:
+        return {}
+    folder = os.path.join(runs[-1][0], "status")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    lines = []
+    for i, (project, _) in enumerate(open_ones):
+        out = os.path.join(folder, str(i))
+        # crab writes ~/.crab3 on every call: one such file for each call, or two calls could mix theirs
+        lines += ["while [ $(jobs -rp | wc -l) -ge %d ]; do sleep 0.2; done" % CALLS,
+                  "(CRAB3_CACHE_FILE='%s.cache' timeout 120 %s status -d '%s' --proxy '%s' > '%s.txt' 2>&1 || true) &" % (
+                      out, CRAB, project, args.proxy, out)]
+    in_cmssw(args, lines + ["wait"], runs[-1][0])
+    answers = {}
+    for i, (_, task) in enumerate(open_ones):
+        try:
+            with open(os.path.join(folder, "%d.txt" % i), errors="replace") as f:
+                answers[task] = f.read()
+        except OSError:
+            answers[task] = ""
+    shutil.rmtree(folder, ignore_errors=True)
+    return answers
+
+
 def show_status(runs, args):
     """One line per sample. A sample is complete when all jobs finished and its files on EOS hold all its events."""
     wanted = re.split(r"[\s,]+", " ".join(args.sample or []))
+    answers = ask_crab(runs, args)
     for workdir, info in runs:
         print(core.banner("CRAB   %s   %s" % (info["year"], os.path.basename(workdir))))
         lines = ["%-40s %6s %6s %6s %6s %6s %6s" % ("", "jobs", "wait", "run", "copy", "done", "failed")]
@@ -338,7 +368,7 @@ def show_status(runs, args):
                 lines.append("%-40s %s" % (p["name"][:40], "complete, %d events" % p["complete"] if p.get("complete") else "not submitted"))
                 continue
             project = os.path.join(p["area"], "crab_" + p["request"])
-            text = in_cmssw(args, ["%s status -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
+            text = answers[p["task"]]
             jobs = states(text)
             total = sum(jobs.values())
             if not total:
