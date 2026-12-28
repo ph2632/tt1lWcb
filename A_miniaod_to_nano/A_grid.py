@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import A_core as core
@@ -334,9 +335,7 @@ def ask_crab(runs, args):
                  if p.get("task") and not p.get("complete")]
     if not open_ones:
         return {}
-    folder = os.path.join(runs[-1][0], "status")
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder)
+    folder = tempfile.mkdtemp(prefix="status_", dir=runs[-1][0])   # its own one: two -status can run at the same time
     lines = []
     for i, (project, _) in enumerate(open_ones):
         out = os.path.join(folder, str(i))
@@ -344,7 +343,7 @@ def ask_crab(runs, args):
         lines += ["while [ $(jobs -rp | wc -l) -ge %d ]; do sleep 0.2; done" % CALLS,
                   "(CRAB3_CACHE_FILE='%s.cache' timeout 120 %s status -d '%s' --proxy '%s' > '%s.txt' 2>&1 || true) &" % (
                       out, CRAB, project, args.proxy, out)]
-    in_cmssw(args, lines + ["wait"], runs[-1][0])
+    in_cmssw(args, lines + ["wait"], folder)
     answers = {}
     for i, (_, task) in enumerate(open_ones):
         try:
