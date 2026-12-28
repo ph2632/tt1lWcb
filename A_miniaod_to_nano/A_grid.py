@@ -291,7 +291,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
     with open(core.make_config(year, is_data, args, workdir)) as f:
         text = f.read()
     stamp = re.sub(r"\D", "", os.path.basename(workdir)[len(year):])   # date and time of the run
-    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), "tt1lWcb_Nano", "test/" + args.tag if args.tag else "",
+    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), core.NANO_FOLDER, "test/" + args.tag if args.tag else "",
                                year, "Data" if is_data else "MC") if x)
     for p in plans:
         folder = os.path.join(workdir, p["name"])
