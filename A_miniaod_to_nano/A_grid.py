@@ -291,7 +291,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
     with open(core.make_config(year, is_data, args, workdir)) as f:
         text = f.read()
     stamp = re.sub(r"\D", "", os.path.basename(workdir)[len(year):])   # date and time of the run
-    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), core.NANO_FOLDER, "test/" + args.tag if args.tag else "",
+    lfn = "/".join(x for x in ("/store/user", getpass.getuser(), core.nano_folder(year), "test/" + args.tag if args.tag else "",
                                year, "Data" if is_data else "MC") if x)
     for p in plans:
         folder = os.path.join(workdir, p["name"])
@@ -477,7 +477,7 @@ def to_batch(p, jobs, info, workdir, args):
                 f.write("%s\ncrab preparelocal, %s: %r\n" % (text, p["name"], error))
             return None
         packed = shutil.make_archive(os.path.join(scratch, "packed"), "gztar", scratch, "job")
-        store = os.path.join(core.area(info["store"]), info["year"], "tmp", "rescue")
+        store = os.path.join(core.area(info["store"], info["year"]), info["year"], "tmp", "rescue")
         os.makedirs(store, exist_ok=True)
         archive = os.path.join(store, "%s_%s.tgz" % (p["request"], time.strftime("%Y%m%d_%H%M%S")))
         shutil.copyfile(packed, archive)
