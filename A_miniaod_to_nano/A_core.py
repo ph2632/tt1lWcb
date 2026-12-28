@@ -1490,7 +1490,8 @@ def parse(year, doc):
                     "not on batch; if only the last few jobs hang, stop the CRAB task (crab kill) and send them to batch at the next -status")
     ap.add_argument("-join", action="store_true", help="with -submit: join the small Nano files of the complete samples on batch; -status then "
                     "checks the joined files, puts them in the place of the small ones, and deletes those")
-    ap.add_argument("-size", type=float, metavar="GB", default=1.0, help="-join: size of a joined file (default: %(default)s)")
+    ap.add_argument("-size", type=float, metavar="GB", default=0.5,
+                    help="-join: wanted size of a joined file (default: %(default)s, which gives 0.33 to 0.75, or one file for a smaller sample)")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
     ap.add_argument("-sample", nargs="+", metavar="NAME",
