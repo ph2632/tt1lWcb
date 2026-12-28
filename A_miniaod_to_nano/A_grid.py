@@ -29,13 +29,14 @@ REFRESH = 300           # s; with -watch, CRAB is not asked more often
 # -status sends jobs that failed for good, or hang, to batch if there are at most so many in a sample
 MAX_BATCH = 50
 HANG = 4 * 3600         # s that the last jobs of a sample may wait or run; normal are 1 to 2 h
+AVOID = ["T3_UK_ScotGrid_GLA"]   # could not open its input files, 28 Dec 2026
 NOT_NEEDED = ["ttHToTauTau_M125"]   # failed jobs are not repeated (contained in ttHToNonbb)
 GLOBAL = "root://cms-xrd-global.cern.ch/"   # finds a copy at any site
 TEST_JOBS = 5           # a run with -events is split into about this many jobs
 # s per event, measured in CRAB jobs on 27 Dec 2026: every event read (QCD_HT700to1000, 0.0043 with 0.03% kept), and
 # for each event in the final file (ttW, 0.069 with 12.8% kept, includes the events that only pass the early cuts)
 READ, KEPT = 0.0045, 0.5
-READ_DATA = 0.02        # guess, replace it after the first data test: most data events pass the trigger, so more is read
+READ_DATA = 0.002       # data: 0.0053 in all on 28 Dec 2026, with 0.6 to 1% of the events kept
 FULL = 0.26             # s per event without skim: 2017 signal on batch
 START_UP = 150          # s per job outside the event loop, same tests
 # /eos/user/a/agapitos and /eos/cms/store/user/agapitos; both are /store/user/agapitos for CRAB
@@ -218,6 +219,7 @@ config.Data.unitsPerJob = %(per_job)d
 config.Data.outLFNDirBase = %(lfn)r
 config.Data.outputDatasetTag = %(tag)r
 config.Site.storageSite = %(site)r
+config.Site.blacklist = %(avoid)r
 """
 
 
@@ -311,7 +313,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
         p["output"] = "%s/%s/%s" % (lfn, p["primary"], stamp)
         with open(p["config"], "w") as f:
             f.write(CONFIG % dict(p, pset=pset, script=script, files=files, output=p["name"] + ".root", memory=MEMORY,
-                                  limit=limit, lfn=lfn, tag=stamp, site=SITES[args.store]))
+                                  limit=limit, lfn=lfn, tag=stamp, site=SITES[args.store], avoid=AVOID))
 
 
 def run(samples, is_data, year, args, steps):
@@ -504,7 +506,8 @@ def on_disk(p, info):
 def rescue(p, info, workdir, args, jobs):
     """Jobs that failed for good (CRAB has repeated them itself where it can) go to batch if they are few. If they are many,
     CRAB repeats them once without the sites where they failed. If only a few jobs are left and hang, the CRAB task is
-    stopped (single jobs cannot be), and they go to batch at the next -status. Returns lines that say what was done."""
+    stopped (single jobs cannot be), and they go to batch at the next -status. What is done goes to repairs.txt, of which
+    -status shows the end; returns what else the user should know."""
     total, done = sum(jobs.values()), jobs.get("finished", 0)
     book = rescue_book(workdir, p)
     lost = jobs.get("failed", 0) + (jobs.get("killed", 0) if book["killed"] else 0) - len(book["batch"])
@@ -537,8 +540,12 @@ def rescue(p, info, workdir, args, jobs):
             if set(lost) & set(book["again"]):
                 return ["%s: %d jobs failed again on CRAB, too many for batch: look at the site" % (p["name"], len(lost))]
             sites = collections.Counter(([y for y in details[j].get("SiteHistory", []) if y != "Unknown"] or ["?"])[-1] for j in lost)
-            avoid = sorted(x for x, n in sites.items() if x != "?" and n >= 0.1 * len(lost))
-            others = [x for x, _, full in core.list_sites(p["dataset"]) if full and x not in avoid and re.match("T[12]_", x)]
+            avoid = sorted(set(AVOID) | {x for x, n in sites.items() if x != "?" and n >= 0.1 * len(lost)})
+            try:
+                copies = core.list_sites(p["dataset"])
+            except SystemExit:   # DAS does not answer
+                return ["%s: %d failed jobs, no answer from DAS about other sites; next -status tries again" % (p["name"], len(lost))]
+            others = [x for x, _, full in copies if full and x not in avoid and re.match("T[12]_", x)]
             if not others:
                 return ["%s: %d jobs failed, and the only sites with the sample are %s: not repeated" % (p["name"], len(lost), ", ".join(avoid))]
             if crab_resubmit(p, lost, avoid, workdir, args):
@@ -569,7 +576,9 @@ def rescue(p, info, workdir, args, jobs):
                     p["name"], len(rest), HANG // 3600))
         with open(os.path.join(folder, "jobs.json"), "w") as f:
             json.dump(book, f)
-        return lines
+        with open(os.path.join(workdir, "repairs.txt"), "a") as f:
+            f.writelines("%s  %s\n" % (time.strftime("%d %b %H:%M"), x) for x in lines)
+        return []
     finally:
         os.rmdir(lock)
 
@@ -583,6 +592,8 @@ class View:
     def look(self):
         """Lines, and True if nothing is open any more"""
         if self.runs and time.time() - self.asked > REFRESH:
+            if not self.asked:
+                print("Asking CRAB, up to a few minutes if jobs have to be repeated ...", flush=True)
             self.lines, self.asked = status_lines(self.runs, self.args), time.time()
             self.args.resubmit = False   # once, not at every refresh
         return self.lines, all(info["closed"] for _, info in self.runs)
@@ -642,6 +653,9 @@ def status_lines(runs, args):
                 line += "   %s %d of %d events, %d of %d files%s" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"],
                                                                      files, total, ", %d damaged" % bad if bad else "")
             lines.append(line)
+        if os.path.exists(os.path.join(workdir, "repairs.txt")):
+            with open(os.path.join(workdir, "repairs.txt")) as f:
+                actions = f.read().splitlines()[-5:] + actions
         result += core.table_lines([("Samples", lines)] + ([("Repairs", actions)] if actions else []))
         info["closed"] = all(p.get("complete") or p["name"] in NOT_NEEDED for p in info["plans"])
         with open(os.path.join(workdir, "grid.json"), "w") as f:
