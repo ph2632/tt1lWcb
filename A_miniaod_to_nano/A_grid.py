@@ -505,7 +505,7 @@ def to_batch(p, jobs, info, workdir, args):
 
 def on_disk(p, info):
     """/store/user/<you>/... of CRAB is the area of this storage on EOS"""
-    return os.path.join(os.path.dirname(core.area(info["store"])), p["output"].split("/", 4)[4])
+    return os.path.join(core.AREAS[info["store"]][1].format(getpass.getuser()), p["output"].split("/", 4)[4])
 
 
 def rescue(p, info, workdir, args, jobs, may_stop=False):
