@@ -138,6 +138,10 @@ PY
 @FINAL_SKIM@
 export A1_YEAR=@YEAR@
 export A1_DATASET=$(echo "$INPUT" | sed 's#.*/store/[^/]*/[^/]*/\([^/]*\)/.*#\1#')   # primary dataset
+if [ -n "$CFG" ] && [ -n "$FINAL" ] && [ -z "$A1_REDO" ] && python pieces.py done "$FINAL" "$FINALEVENTS" 2> /dev/null; then
+    echo "exists already: $FINAL"   # made by this job, but the batch system lost it at its end and started it again
+    exit
+fi
 if [ -n "$FINAL" ] && python pieces.py have "$OUTPUT"; then
     python pieces.py merge "$OUTPUT" "$FINAL" "$FINALEVENTS"   # made by an earlier try of this job
     exit
@@ -338,6 +342,8 @@ def merge(piece, final, events):
 
 if sys.argv[1] == "have":
     sys.exit(0 if exists(sys.argv[2]) else 1)
+elif sys.argv[1] == "done":
+    sys.exit(0 if exists(sys.argv[2]) and count(sys.argv[2])[1] == int(sys.argv[3]) else 1)
 elif sys.argv[1] == "put":
     put(sys.argv[2], sys.argv[3])
 else:
@@ -1044,7 +1050,7 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
         f.write("""universe = vanilla
 executable = %s
 arguments = %s $(minifile) $(firstevent) $(nevents) $(nanofile) %d $(mergedfile) $(mergedevents)
-environment = "SANDBOX=%s A1_REPORT=%d A1_DELAY=%d A1_FIRST=%d A1_PROC=$(ProcId)"
+environment = "SANDBOX=%s A1_REPORT=%d A1_DELAY=%d A1_FIRST=%d A1_PROC=$(ProcId)%s"
 transfer_input_files = %s
 transfer_output_files = ""
 should_transfer_files = YES
@@ -1062,7 +1068,7 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
-            start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, cfg, args.proxy,
+            start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, " A1_REDO=1" if args.redo else "", cfg, args.proxy,
             args.threads, MEMORY * args.threads,
             " && ".join(['(Machine != "%s")' % x for x in SLOW_NODES] + [
                 '(isUndefined(MY.LastRemoteHost) || TARGET.Machine != split(MY.LastRemoteHost, "@")[1])']), args.hours * 3600,
