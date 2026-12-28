@@ -1,4 +1,4 @@
-"""Shared code of the A1 scripts: MiniAODv2 -> custom NanoAODv9 (NanoTuples).
+"""Shared code of step 01: MiniAODv2 -> custom NanoAODv9 (NanoTuples).
 
 01_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
 One "task" is one MiniAOD file, or a block of events of it. The same worker script runs a
@@ -609,6 +609,9 @@ def full_names(words, listed):
     for word in re.split(r"[\s,\[\]]+", " ".join(words)):
         if not word:
             continue
+        starts = [x for x in known if x.startswith(word)]
+        if word not in known and len(starts) == 1:   # the start of a name is enough if only one sample has it
+            word = starts[0]
         if word in known and len(known[word]) == 1:
             names += known[word]
         elif any(x.startswith(word + "_Run") for x in known):   # data: all runs of SingleMuon
@@ -616,9 +619,9 @@ def full_names(words, listed):
         elif word.startswith("/") or "Tune" in word:
             names.append(word)
         else:
-            near_ones = known.get(word) or difflib.get_close_matches(word, known, 5, 0.5) or sorted(known)
+            near_ones = known.get(word) or starts or difflib.get_close_matches(word, known, 5, 0.5) or sorted(known)
             sys.exit("\n%s: %s. Nothing was started. Possible names:\n  %s" % (
-                word, "several samples have this name" if word in known else "no such sample in %s" % near(listed),
+                word, "several samples have this name" if word in known else "several samples start with this" if starts else "no such sample in %s" % near(listed),
                 "\n  ".join(near_ones)))
     if len(set(names)) < len(names) or not names:
         sys.exit("\n-sample: a sample is given twice" if names else "\n-sample: no name given")
@@ -1693,7 +1696,7 @@ def main(year=None, doc=None):
     for x, p in zip(samples, planned):
         others += other_outputs(p, x["outdir"], x["name"], x["ids"])
 
-    print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
+    print(("[  step 1:  MiniAOD -> Nano   %s   %s  ]" % (year, args.where)).center(WIDTH, "-"))
     first = samples[0]
     outdir = first["outdir"]
     if len(samples) == 1:

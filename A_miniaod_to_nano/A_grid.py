@@ -1,4 +1,4 @@
-"""A1 on the CMS grid (-where grid): one CRAB task per sample. Used by A_core.py.
+"""Step 01 on the CMS grid (-where grid): one CRAB task per sample. Used by A_core.py.
 
 CRAB splits the sample itself and runs every job at a site that holds its MiniAOD. A job runs cmsRun, then the same steps
 as a batch job (HLT flags, sums over all events, cuts of step B). Each job writes one complete Nano file with its own sums,
@@ -330,7 +330,7 @@ def run(samples, is_data, year, args, steps):
         if not os.path.exists(args.lumi_mask):
             sys.exit("\n-lumi_mask: no such file: %s" % args.lumi_mask)
     plans = [plan(x, args) for x in samples]
-    print(("[  A1  MiniAODv2 -> custom NanoAODv9   %s   grid  ]" % year).center(core.WIDTH, "-"))
+    print(("[  step 1:  MiniAOD -> Nano   %s   grid  ]" % year).center(core.WIDTH, "-"))
     lines = ["%-44s %8s %7s %9s %8s" % ("", "events", "jobs", "CPU h", "GB")]
     for p in plans:
         lines.append("%-44s %8s %7d %9.0f %8.1f" % (p["name"][:44], core.events_text(p["events"]), p["jobs"], p["hours"], p["gb"]))
