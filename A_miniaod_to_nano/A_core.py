@@ -1542,8 +1542,8 @@ def parse(year, doc):
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
-    if (args.resubmit or args.close) and not (args.status and args.sample):
-        ap.error("-resubmit and -close need -status and -sample, for example  -status -resubmit -sample TTToHadronic")
+    if (args.resubmit or args.close) and not (args.status and args.sample and year):   # the same sample may be open for several periods
+        ap.error("-resubmit and -close need -status, -year and -sample, for example  -year 2017 -status -resubmit -sample TTToHadronic")
     if args.resubmit and args.close:
         ap.error("-resubmit or -close, not both")
     if args.status:   # it shows the batch runs of all periods

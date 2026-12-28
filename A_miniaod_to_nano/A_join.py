@@ -149,7 +149,7 @@ def run(samples, year, args):
             why = "joined already"
         elif x["name"] in busy:
             why = "being joined now"
-        elif x["name"] in on_grid or any(os.path.basename(f).startswith(x["name"] + "_") for f in in_queue):
+        elif x["name"] in on_grid or any(re.match(re.escape("%s/%s_" % (x["outdir"], x["name"])) + "[0-9A-F]{8}[_.]", f) for f in in_queue):
             why = "still being made"
         elif batch and crab:
             why = "LEFT OUT: files of batch and of CRAB"
