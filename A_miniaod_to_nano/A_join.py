@@ -85,6 +85,19 @@ def small_files(sample):
     return sorted(batch), sorted(crab)
 
 
+def samples_made(args, year):
+    """Dataset names of the listed samples that have small files, for -join without -sample"""
+    outdir = os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, "Data" if args.data else "MC")
+    names = []
+    for name, several in core.known_names(args.samples).items():
+        batch, crab = small_files({"name": name, "outdir": outdir, "primary": several[0].strip("/").split("/")[0]})
+        if batch or crab:
+            names.append(several[0])
+    if not names:
+        sys.exit("\nNo small Nano files in %s: nothing to join" % outdir)
+    return names
+
+
 def groups(files, size):
     """The files in groups of one to two times this many GB, close to one time for a large sample"""
     sizes = [os.path.getsize(x) / 1e9 for x in files]
