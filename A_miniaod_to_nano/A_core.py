@@ -1225,6 +1225,18 @@ def run_start(workdir, log):
         return log_time(re.match(r"\S+ \S+ (\S+ \S+)", f.readline()).group(1))
 
 
+def run_jobs(workdir, log, tasks):
+    """job_states() of a run, where a removed job counts as done if this run has made its Nano file."""
+    jobs = job_states(log, len(tasks))
+    removed = [n for n, j in enumerate(jobs) if j["state"] == "REMOVED" and "final" in tasks[n]]
+    start = run_start(workdir, log) if removed else 0
+    for n in removed:
+        path = tasks[n]["final"]
+        if os.path.exists(path) and os.path.getmtime(path) > start:
+            jobs[n]["state"] = "DONE"
+    return jobs
+
+
 def minutes_text(seconds):
     minutes = int(round(seconds / 60.0))
     return "%d min" % minutes if minutes < 60 else "%d h %02d min" % divmod(minutes, 60)
@@ -1238,7 +1250,7 @@ def share_of(part, whole):
 
 def status_lines(workdir, log, tasks):
     cluster = os.path.basename(log)[:-len(".log")]
-    jobs = job_states(log, len(tasks))
+    jobs = run_jobs(workdir, log, tasks)
     answered = ask_condor(cluster, jobs)
     count = collections.Counter(j["state"] for j in jobs)
     done = sum(t["events"] for t, j in zip(tasks, jobs) if j["state"] == "DONE")
@@ -1390,7 +1402,7 @@ def close_runs(args):
             if len(events) != 1:
                 continue
             cluster = os.path.basename(events[0])[:-len(".log")]
-            jobs = job_states(events[0], len(tasks))
+            jobs = run_jobs(folder, events[0], tasks)
             if any(j["state"] != "DONE" for j in jobs):
                 continue
             times = [round((j["since"] - (j["start"] or j["since"])) / 60.0) for j in jobs]
@@ -1431,7 +1443,7 @@ def open_batch_runs(args):
         sys.exit("No open batch run in %s; finished runs are in A1_runs.txt" % near(args.workdir))
     runs.sort(key=lambda x: int(os.path.basename(x[1])[:-len(".log")]))
     for run in runs:
-        jobs = job_states(run[1], len(run[2]))
+        jobs = run_jobs(*run)
         failed = {t.get("final", t["output"]) for j, t in zip(jobs, run[2]) if j["state"] == "FAILED"}
         if any(j["state"] not in ("DONE", "FAILED", "REMOVED") for j in jobs) or len(sizes(failed)) < len(failed):
             show.append(run)
