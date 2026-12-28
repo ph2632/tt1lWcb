@@ -1,4 +1,5 @@
-"""Shared code of step 01: MiniAODv2 -> custom NanoAODv9 (NanoTuples).
+"""Shared code of step 01: MiniAODv2 -> custom NanoAODv9 (NanoTuples). For periods after 2018 (Run 3), A_run3.py gives the settings
+and the code that differ: release, configuration, early cuts, scores and variables.
 
 01_MiniAOD_to_Nano.py takes the period from -year, A1_MiniAOD_to_Nano_2017.py is fixed to 2017; both call main().
 One "task" is one MiniAOD file, or a block of events of it. The same worker script runs a
@@ -24,6 +25,7 @@ import termios
 import threading
 import time
 
+import A_run3 as run3
 from A_skim import PRESELECT
 from A_variables import SLIM
 
@@ -98,6 +100,29 @@ YEARS = {
     "2018":     dict(campaign="RunIISummer20UL18MiniAODv2", era="Run2_2018",
                      mc="106X_upgrade2018_realistic_v16_L1v1", data="106X_dataRun2_v35"),
 }
+YEARS.update(run3.YEARS)
+Software = collections.namedtuple("Software", "release arch container area")
+
+
+def is_run3(year):
+    return bool(year) and int(year[:4]) > 2018
+
+
+def software(year):
+    """Release, architecture, container, and folder of the built release for this period. None (-status) is Run 2."""
+    if is_run3(year):
+        return Software(run3.RELEASE, run3.ARCH, run3.CONTAINER, run3.AREA)
+    return Software(RELEASE, ARCH, CONTAINER, RELEASE)
+
+
+def preselect(year):
+    return run3.PRESELECT if is_run3(year) else PRESELECT
+
+
+def run_name(processed):
+    """Run2017B. Era I of 2024 has two datasets with different runs; the second one is Run2024I_v2."""
+    return processed.split("-", 1)[0] + ("_v2" if re.search(r"NANOv\d+_v2-", processed) else "")
+
 
 # Added to the top of the cmsRun configuration by -part_scores all: store every
 # GloParT v2 output instead of the selected 37. The NanoTuples code is not modified.
@@ -527,7 +552,7 @@ def pick_dataset(text, year):
     """Return the one dataset meant by text: a full DAS name or a primary dataset name."""
     if text.startswith("/"):
         return text
-    found = sorted({d["name"] for r in das("dataset=/%s/%s-106X*/MINIAODSIM" % (text, YEARS[year]["campaign"]))
+    found = sorted({d["name"] for r in das("dataset=/%s/%s-%s*/MINIAODSIM" % (text, YEARS[year]["campaign"], YEARS[year]["mc"].split("_")[0]))
                     for d in r.get("dataset", []) if d.get("name")})
     if len(found) != 1:
         sys.exit("\n%d datasets match '%s'; give the full name:\n  %s" % (len(found), text, "\n  ".join(found)))
@@ -585,7 +610,7 @@ def period(processed, is_data):
     """The key of YEARS that a dataset belongs to. In data, HIPM in the name means 2016 APV."""
     if not is_data:
         return next((y for y in YEARS if YEARS[y]["campaign"] == processed.split("-")[0]), None)
-    m = re.match(r"Run(201[678])", processed)
+    m = re.match(r"Run(201[678]|202\d)", processed)
     if not m:
         return None
     return m.group(1) if m.group(1) != "2016" else "2016APV" if "HIPM" in processed else "2016noAPV"
@@ -599,8 +624,8 @@ def full_names(words, listed):
     with open(listed) as f:
         text = f.read()
         for name in re.findall(r"^[#\s]*([/\w-]+Tune[/\w-]+|/\w+/Run\d+[/\w-]+)", text, re.M):
-            run = re.match(r"/(\w+)/(Run\d+\w)", name)   # data: SingleMuon_Run2017B
-            known.setdefault("_".join(run.groups()) if run else short_name(
+            run = re.match(r"/(\w+)/(Run\d+\w[^/]*)", name)   # data: SingleMuon_Run2017B
+            known.setdefault("%s_%s" % (run.group(1), run_name(run.group(2))) if run else short_name(
                 name.split("/")[1] if name.startswith("/") else name), []).append(name)
     for word, several in known.items():   # versions of one sample: the one without a # counts
         active = [x for x in several if re.search(r"^\s*%s(\s|$)" % re.escape(x), text, re.M)]
@@ -641,7 +666,7 @@ def look_up(text, year, args):
     if period(processed, is_data) != year:   # it would run with the wrong conditions, without any error
         sys.exit("\n%s is not a sample of %s" % (dataset, year))
     if is_data:
-        name += "_" + campaign
+        name += "_" + run_name(processed)
     extension = re.search(r"_ext\d+", processed)   # more events of the same process
     return {"dataset": dataset, "is_data": is_data, "primary": primary, "campaign": campaign, "conditions": conditions,
             "name": name + (extension.group(0) if extension else ""), "every": every, "files": files,
@@ -685,7 +710,7 @@ def kept_fraction(sample):
 
 def nano_gb(tasks, args):
     """Expected size of the final Nano files of these tasks."""
-    per_event, per_file, _ = NANO[args.variables, args.part_scores]
+    per_event, per_file, _ = (run3.NANO if is_run3(getattr(args, "year", None)) else NANO)[args.variables, args.part_scores]
     files = len({t.get("final", t.get("output", t["lfn"])) for t in tasks})
     if args.skim != "stepB":
         return (per_event * sum(t["events"] for t in tasks) + per_file * files) / 1e6
@@ -738,13 +763,13 @@ def other_route(samples, args):
         return [x["name"] for x in samples if glob.glob("%s/%s/*/*/%s_*.root" % (x["outdir"], x["primary"], x["name"])) or
                 "%s/%s/%s" % (x["outdir"], x["primary"], x["name"]) in queued]
     queued = in_queue(args)
-    return [x["name"] for x in samples if any(re.match(re.escape("%s/%s_" % (x["outdir"], x["name"])) + "[0-9A-F]{8}[_.]", f)
+    return [x["name"] for x in samples if any(re.match(re.escape("%s/%s_" % (x["outdir"], x["name"])) + "[0-9A-Fa-f]{8}[_.]", f)
                                               for f in list(queued) + glob.glob("%s/%s_*.root" % (x["outdir"], x["name"])))]
 
 
 def make_config(year, is_data, args, workdir):
-    """Write the cmsRun configuration once, with cmsDriver.py inside the el7 container."""
-    y = YEARS[year]
+    """Write the cmsRun configuration once, with cmsDriver.py inside the container of the release."""
+    y, soft = YEARS[year], software(year)
     kind = "data" if is_data else "mc"
     cfg = os.path.join(workdir, "nano_%s_%s.py" % (kind, year))
     tier = "NANOAOD" if is_data else "NANOAODSIM"
@@ -757,23 +782,26 @@ export SCRAM_ARCH=%s
 cd "%s/src"
 eval "$(scramv1 runtime -sh)"
 cd "%s"
-cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --datatier %s \\
+%s""" % (soft.arch, args.cmssw, workdir, run3.driver(year, is_data, cfg) if is_run3(year) else """cmsDriver.py --%s -n -1 --no_exec --python_filename "%s" --eventcontent %s --datatier %s \\
   --conditions %s --step NANO --era %s,run2_nanoAOD_106Xv2 \\
   --customise PhysicsTools/NanoTuples/nanoTuples_cff.nanoTuples_customize%s \\
   --customise_commands 'process.source.duplicateCheckMode = cms.untracked.string("noDuplicateCheck")' \\
   --filein file:input.root --fileout file:nano.root
-""" % (ARCH, args.cmssw, workdir, kind, cfg, tier, tier, y[kind], y["era"], "Data" if is_data else "MC"))
-    run_quiet([CONTAINER, "--command-to-run", "/bin/bash", script], os.path.join(workdir, "make_config.log"))
+""" % (kind, cfg, tier, tier, y[kind], y["era"], "Data" if is_data else "MC")))
+    run_quiet([soft.container, "--command-to-run", "/bin/bash", script], os.path.join(workdir, "make_config.log"))
     with open(cfg) as f:
         text = f.read()
     head = "import FWCore.ParameterSet.Config as cms\n"
     if text.count(head) != 1:
         sys.exit("\nunexpected cmsDriver output, cannot patch %s" % cfg)
-    if args.part_scores == "all":
-        text = text.replace(head, head + ALL_SCORES)
+    if is_run3(year):   # the variables are taken out after cmsRun
+        extra = run3.HIDDEN + OVERRIDES
+    else:
+        if args.part_scores == "all":
+            text = text.replace(head, head + ALL_SCORES)
+        extra = OVERRIDES + (SLIM if args.variables == "slim" else "")
     with open(cfg, "w") as f:
-        f.write(text + OVERRIDES + (SLIM if args.variables == "slim" else "") +
-                (PRESELECT if args.skim != "none" else ""))
+        f.write(text + extra + (preselect(year) if args.skim != "none" else ""))
     return cfg
 
 
@@ -998,9 +1026,9 @@ def area(name, year):
     return AREAS[name][1].format(getpass.getuser()) + "/" + nano_folder(year)
 
 
-def remove_old_packages(keep):
+def remove_old_packages(keep, release):
     """Remove packages of an earlier release that are over a day old and that no job in the queue needs."""
-    old = [x for x in glob.glob(os.path.join(os.path.dirname(keep), RELEASE + "_*.tgz"))
+    old = [x for x in glob.glob(os.path.join(os.path.dirname(keep), release + "_*.tgz"))
            if x != keep and time.time() - os.path.getmtime(x) > 86400]
     if not old:
         return
@@ -1025,8 +1053,8 @@ def pack_release(args, workdir):
                 path = os.path.join(folder, name)
                 info = os.lstat(path)
                 digest.update(("%s %d %d\n" % (os.path.relpath(path, args.cmssw), info.st_size, info.st_mtime)).encode())
-    sandbox = os.path.join(args.tmp, "software", "%s_%s.tgz" % (RELEASE, digest.hexdigest()[:10]))
-    remove_old_packages(sandbox)
+    sandbox = os.path.join(args.tmp, "software", "%s_%s.tgz" % (software(args.year).release, digest.hexdigest()[:10]))
+    remove_old_packages(sandbox, software(args.year).release)
     if os.path.exists(sandbox):
         return sandbox, False
     os.makedirs(os.path.dirname(sandbox), exist_ok=True)
@@ -1385,7 +1413,7 @@ def merge_leftovers(workdir, tasks):
             os.rename(pieces[0] + ".merging", pieces[0])
         if all(os.path.exists(x) for x in pieces):
             print("Merge %d pieces into %s: " % (len(pieces), os.path.basename(final)), end="", flush=True)
-            run_quiet([CONTAINER, "--command-to-run", "/bin/bash", os.path.join(workdir, "worker.sh"), "merge",
+            run_quiet([software(os.path.basename(workdir).split("_")[0]).container, "--command-to-run", "/bin/bash", os.path.join(workdir, "worker.sh"), "merge",
                        pieces[0], final, str(tasks[group[0]]["final_events"]), tasks[group[0]]["input"]], os.path.join(workdir, "merge.log"))
             print("done", flush=True)
     try:
@@ -1487,7 +1515,7 @@ def parse(year, doc):
     ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                  allow_abbrev=False)
     if year is None:
-        ap.add_argument("-year", choices=list(YEARS), help="data-taking period, needed for all but -status")
+        ap.add_argument("-year", choices=list(YEARS) + run3.NOT_PREPARED, metavar="YEAR", help="data-taking period, needed for all but -status: " + ", ".join(YEARS))
     ap.add_argument("-events", type=int, metavar="N", help="number of events of each sample (default: all)")
     ap.add_argument("-where", choices=["local", "batch", "grid"], default="local",
                     help="local = here on lxplus (default), batch = HTCondor, grid = CRAB")
@@ -1532,12 +1560,13 @@ def parse(year, doc):
     ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
     ap.add_argument("-outbase", help="another folder for the Nano files (default: tt1lWcb/Nano in the area of -store; 2017 still in tt1lWcb_Nano)")
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
-    ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
+    ap.add_argument("-cmssw", help="built release (default: the one of the period in cmssw_areas)")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
     ap.add_argument("-lumi_mask", metavar="JSON", help="grid: only the lumi sections in this JSON, file or URL (default: all; step B applies the golden JSON to data)")
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
+    args.cmssw = args.cmssw or "%s/cmssw_areas/%s" % (eos, software(None if args.status else year).area)
     if (args.resubmit or args.close) and not (args.status and args.sample):
         ap.error("-resubmit and -close need -status and -sample, for example  -status -resubmit -sample TTToHadronic")
     if args.resubmit and args.close:
@@ -1546,6 +1575,10 @@ def parse(year, doc):
         return args
     if not year:
         ap.error("choose the period, for example  -year 2018")
+    if is_run3(year):
+        stop = run3.not_ready(year, args)
+        if stop:
+            sys.exit("\nSTOPPED: %s. Nothing was started." % stop)
     args.samples = args.samples or os.path.join(here, "A1_samples_%s%s.txt" % (year, "_data" if args.data else ""))
     if args.events is not None and args.events <= 0:
         ap.error("-events must be positive; leave it out for all events")
@@ -1588,7 +1621,9 @@ def main(year=None, doc=None):
     close_runs(args)
     steps = Steps()
 
-    for part in ("src", "python"):   # EOS has shown an empty python folder on one lxplus node for a while
+    if is_run3(year):
+        run3.check(args)
+    for part in () if is_run3(year) else ("src", "python"):   # EOS has shown an empty python folder on one lxplus node for a while
         if not glob.glob(os.path.join(args.cmssw, part, "PhysicsTools/NanoTuples/*")):
             sys.exit("\nNanoTuples is not built in %s, or EOS does not show it on this node now:\n"
                      "%s/PhysicsTools/NanoTuples is empty. Try another lxplus node." % (args.cmssw, part))
@@ -1676,7 +1711,7 @@ def main(year=None, doc=None):
     slowest = max(cost([t], args) for t in tasks)
     args.hours = args.hours or int(4 * slowest / SPEED_SLOW / 3600) + 2
     total = sum(t["events"] for t in tasks)
-    scores = "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
+    scores = run3.SCORES if is_run3(year) else "GloParT v2: %s" % ("all 316 scores" if args.part_scores == "all" else "37 of 316 scores")
 
     def output_gb(p):
         return nano_gb(p, args)
@@ -1712,7 +1747,7 @@ def main(year=None, doc=None):
         where = "at " + ", ".join(full) if full else "no site has all files; partly at " + ", ".join(part)
         rows = [
             ("Sample", first["primary"]),
-            ("Setup", "%s, %s, %s" % (RELEASE, first["campaign"], first["conditions"])),
+            ("Setup", "%s, %s, %s" % (software(year).release, first["campaign"], first["conditions"])),
             ("Events", share),
             ("Input", "%s, %.*f GB, %s" % (
                 os.path.basename(inputs[0]) if len(inputs) == 1 else "%d of %d MiniAOD files" % (len(inputs), len(every)),
@@ -1726,8 +1761,8 @@ def main(year=None, doc=None):
         lines.append("%-44s %8s %7d %7d %6d %7.1f" % (
             "all %d samples" % len(samples), events_text(whole), sum(len(x["every"]) for x in samples), len(outputs), len(tasks),
             output_gb(tasks)))
-        rows = [("Setup", RELEASE), ("Samples", lines), ("Events", share)]
-    rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % (NANO[args.variables, args.part_scores][2] + (OTHER_PATHS.get(year, 0) if args.variables == "slim" else 0)), scores))]
+        rows = [("Setup", software(year).release), ("Samples", lines), ("Events", share)]
+    rows += [("Variables", "%s, %s" % ("counted at the end" if is_data else "about %d" % ((run3.NANO if is_run3(year) else NANO)[args.variables, args.part_scores][2] + (OTHER_PATHS.get(year, 0) if args.variables == "slim" else 0)), scores))]
     if args.where == "batch" or args.skim != "none":
         rows.append(("Skim", {"none": "none, all events are kept", "lepton": "only events with a loose lepton",
                               "stepB": "loose lepton before GloParT, then the cuts of step B (skim_core.py)"}[args.skim]))
@@ -1796,6 +1831,11 @@ def main(year=None, doc=None):
     scripts = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(scripts, "A_variables.py")) as f, open(os.path.join(scripts, "A_skim.py")) as g:
         variables, skim = f.read(), g.read()
+    soft, trim, code = software(year), "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "", WORKER
+    if is_run3(year):
+        with open(os.path.join(scripts, "A_run3.py")) as f:
+            variables = f.read()
+        trim, code = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, run3.LAYER), WORKER.replace("python ", "python3 ")
     final_skim = ""
     if args.skim == "stepB":   # written by the worker next to pieces.py, which then uses it
         for target, name in (("skim_core.py", "skim_core.py"), ("needed.txt", "B1_branches_%s.txt" % year)):
@@ -1804,9 +1844,9 @@ def main(year=None, doc=None):
             with open(os.path.join(scripts, name)) as f:
                 final_skim += "cat > %s <<'END_OF_FILE'\n%s\nEND_OF_FILE\n" % (target, f.read().rstrip())
     with open(worker, "w") as f:
-        f.write(WORKER.replace("@CONTAINER@", CONTAINER).replace("@ARCH@", ARCH)
-                .replace("@RELEASE@", RELEASE).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
-                .replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
+        f.write(code.replace("@CONTAINER@", soft.container).replace("@ARCH@", soft.arch)
+                .replace("@RELEASE@", soft.release).replace("@CMSSW@", args.cmssw).replace("@PIECES@", PIECES.strip())
+                .replace("@TRIM@", trim)
                 .replace("@VARIABLES@", variables.strip()).replace("@SKIM@", skim.strip()).replace("@FINAL_SKIM@\n", final_skim).replace("@YEAR@", year))
     os.chmod(worker, 0o755)
     if args.where == "batch":
@@ -1838,7 +1878,7 @@ def main(year=None, doc=None):
             ("Output size", "%.1f MB, %.2f kB per event" % (made / 1e6, made / 1e3 / max(1, kept))),
             ("Speed", "%.1f events/s, start-up included" % (done / max(1, sum(res["seconds"] for res in results)))),
             ("Logs", near(workdir) + "/")]
-    if all(good):
+    if all(good) and not is_run3(year):   # the references of Youpeng are for Run 2
         rows.append(("Next", "python3 %s %s" % (near(os.path.join(here, "A2_Compare_Nano.py")), tasks[0]["output"])))
     table(rows)
     rule("end", words(time.time() - steps.start))

@@ -16,6 +16,7 @@ import time
 
 import A_core as core
 
+# Run 2 only: A_core.py refuses -join for Run 3 until it is tested there
 SETUP = """source /cvmfs/cms.cern.ch/cmsset_default.sh
 export SCRAM_ARCH=%s
 cd /cvmfs/cms.cern.ch/%s/cms/cmssw/%s/src
@@ -79,7 +80,7 @@ def closed(year):
 def small_files(sample):
     """The files of A1 of one sample: from batch in the folder itself, from CRAB in folders below it"""
     batch = [x for x in glob.glob("%s/%s_*.root" % (sample["outdir"], sample["name"]))
-             if re.match(re.escape(sample["name"]) + r"_[0-9A-F]{8}(-[0-9A-F-]+)?\.root$", os.path.basename(x))]
+             if re.match(re.escape(sample["name"]) + r"_[0-9A-Fa-f]{8}(-[0-9A-Fa-f-]+)?\.root$", os.path.basename(x))]
     crab = [x for x in glob.glob("%s/%s/*/*/*/%s_*.root" % (sample["outdir"], sample["primary"], sample["name"]))
             if re.match(re.escape(sample["name"]) + r"_\d+\.root$", os.path.basename(x))]
     return sorted(batch), sorted(crab)

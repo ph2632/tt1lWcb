@@ -1,0 +1,76 @@
+# Cross sections for 2024 (13.6 TeV), in pb, for the samples of A1_samples_2024.txt; with the branching fraction of the decay in the name.
+# BR(W->lnu) = 3 x 0.108535 = 0.325605; tt and tW: LNu2Q 0.43917, 2L2Nu 0.10602, 4Q 0.45481
+# An extension has the cross section of its sample. Columns: sample | pb | source | comment
+TTtoLNuCB                                      | 0.36087    | calculated | 923.6 pb x BR(W->lnu) 0.325605 x BR(W->cb) 6e-4 x 2
+TTtoLNu2Q                                      | 405.62     | calculated | 923.6 pb (NNLO+NNLL) x BR
+TTto2L2Nu                                      | 97.919     | calculated | 923.6 pb (NNLO+NNLL) x BR
+TTto4Q                                         | 420.06     | calculated | 923.6 pb (NNLO+NNLL) x BR
+TTtoLNu2Q-BBDPS                                | 3.9086     | calculated | TO BE CROSS-CHECKED: 8 x 190.9/172.1 pb x BR; TOP-26-002 (AN-25-214) uses 29.57 pb = 923.6 pb x 0.48 mb / 15 mb, with 50% uncertainty; if tt+bb is used, events with additional b jets (genTtbarId) are removed from TTtoLNu2Q/TTto2L2Nu/TTto4Q, never from the signal or from bbDPS
+TTto2L2Nu-BBDPS                                | 0.94357    | calculated | TO BE CROSS-CHECKED: 8 x 190.9/172.1 pb x BR; TOP-26-002 (AN-25-214) uses 29.57 pb = 923.6 pb x 0.48 mb / 15 mb, with 50% uncertainty; if tt+bb is used, events with additional b jets (genTtbarId) are removed from TTtoLNu2Q/TTto2L2Nu/TTto4Q, never from the signal or from bbDPS
+TTto4Q-BBDPS                                   | 4.0478     | calculated | TO BE CROSS-CHECKED: 8 x 190.9/172.1 pb x BR; TOP-26-002 (AN-25-214) uses 29.57 pb = 923.6 pb x 0.48 mb / 15 mb, with 50% uncertainty; if tt+bb is used, events with additional b jets (genTtbarId) are removed from TTtoLNu2Q/TTto2L2Nu/TTto4Q, never from the signal or from bbDPS
+TTBBtoLNu2Q                                    | 21.344     | calculated | TO BE CROSS-CHECKED: 43.76 x 923.6/830.91 pb x BR, scaled from the 2017 value; XSDB gives 36.5 pb for TTBB-TTtoLNu2Q; TOP-26-002 (AN-25-214) uses 35.95 pb, the average genWeight, for the same three samples; if tt+bb is used, events with additional b jets (genTtbarId) are removed from TTtoLNu2Q/TTto2L2Nu/TTto4Q, never from the signal or from bbDPS
+TBbarto2Q-s-channel                            | 4.1125     | XSDB       | XSDB value looks inclusive in the W decay, multiplied by BR(W->qq) 0.674395, TO BE CROSS-CHECKED
+TbarBto2Q-s-channel                            | 2.5796     | XSDB       | XSDB value looks inclusive in the W decay, multiplied by BR(W->qq) 0.674395, TO BE CROSS-CHECKED
+TBbartoLplusNuBbar-s-channel-4FS               | 2.278      | XSDB       | generator value, XSDB
+TbarBtoLminusNuB-s-channel-4FS                 | 1.43       | XSDB       | generator value, XSDB
+TbarBQtoLNu-t-channel-4FS                      | 23.34      | XSDB       | generator value, XSDB
+TbarBQto2Q-t-channel-4FS                       | 46.73      | XSDB       | generator value, XSDB
+TBbarQtoLNu-t-channel-4FS                      | 38.6       | XSDB       | generator value, XSDB
+TBbarQto2Q-t-channel-4FS                       | 77.26      | XSDB       | generator value, XSDB
+TbarWplustoLNu2Q                               | 19.302     | calculated | 43.95 pb per charge x BR
+TbarWplusto2L2Nu                               | 4.6595     | calculated | 43.95 pb per charge x BR
+TbarWplusto4Q                                  | 19.989     | calculated | 43.95 pb per charge x BR
+TWminustoLNu2Q                                 | 19.302     | calculated | 43.95 pb per charge x BR
+TWminusto2L2Nu                                 | 4.6595     | calculated | 43.95 pb per charge x BR
+TWminusto4Q                                    | 19.989     | calculated | 43.95 pb per charge x BR
+TTLNu-1Jets                                    | 0.251      | XSDB       | generator value, XSDB
+TTW-WtoQQ-1Jets                                | 0.468      | XSDB       | generator value, XSDB
+TTLL_Bin-MLL-50                                | 0.0865     | XSDB       | generator value, XSDB
+TTLL_Bin-MLL-4to50                             | 0.0395     | XSDB       | generator value, XSDB
+TTNuNu                                         | 0.1638     | XSDB       | generator value, XSDB
+TTZ-ZtoQQ-1Jets                                | 0.643      | XSDB       | generator value, XSDB
+#TWZ-Zto2Q                                     | 0.136      | 2017 value | 13 TeV, no 13.6 TeV value yet; not produced centrally
+TTH-HtoNon2B_Par-M-125                         | 0.24       | XSDB       | generator value, XSDB
+TTH-Hto2B_Par-M-125                            | 0.334      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-1J-PTLNu-40to100              | 4211       | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-1J-PTLNu-100to200             | 342.3      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-1J-PTLNu-200to400             | 21.84      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-1J-PTLNu-400to600             | 0.6845     | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-1J-PTLNu-600                  | 0.07753    | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-2J-PTLNu-40to100              | 1581       | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-2J-PTLNu-100to200             | 411.1      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-2J-PTLNu-200to400             | 53.59      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-2J-PTLNu-400to600             | 3.099      | XSDB       | generator value, XSDB
+WtoLNu-2Jets_Bin-2J-PTLNu-600                  | 0.5259     | XSDB       | generator value, XSDB
+DYto2L-2Jets_Bin-MLL-50-PTLL-100               | 106.6      | XSDB       | generator value, XSDB; threshold, not a bin: overlaps with the other PTLL samples
+DYto2L-2Jets_Bin-MLL-50-PTLL-200               | 10.83      | XSDB       | generator value, XSDB; threshold, not a bin: overlaps with the other PTLL samples
+DYto2L-2Jets_Bin-MLL-50-PTLL-400               | 0.5943     | XSDB       | generator value, XSDB; threshold, not a bin: overlaps with the other PTLL samples
+DYto2L-2Jets_Bin-MLL-50-PTLL-600               | 0.08108    | XSDB       | generator value, XSDB; threshold, not a bin: overlaps with the other PTLL samples
+DYto2L-4Jets_Bin-HT-100to400-MLL-4to50         | 316.8      | XSDB       | generator value, XSDB
+DYto2L-4Jets_Bin-HT-400to800-MLL-4to50         | 5.652      | XSDB       | generator value, XSDB
+DYto2L-4Jets_Bin-HT-800to1500-MLL-4to50        | 0.4209     | XSDB       | generator value, XSDB
+DYto2L-4Jets_Bin-HT-1500to2500-MLL-4to50       | 0.0207     | XSDB       | generator value, XSDB
+DYto2L-4Jets_Bin-HT-2500-MLL-4to50             | 0.001067   | XSDB       | generator value, XSDB
+Wto2Q-3Jets_Bin-HT-100to400                    | 16120      | XSDB       | generator value, XSDB
+Wto2Q-3Jets_Bin-HT-400to800                    | 356.9      | XSDB       | generator value, XSDB
+Wto2Q-3Jets_Bin-HT-800to1500                   | 29.52      | XSDB       | generator value, XSDB
+Wto2Q-3Jets_Bin-HT-1500to2500                  | 1.825      | XSDB       | generator value, XSDB
+Wto2Q-3Jets_Bin-HT-2500                        | 0.1158     | XSDB       | generator value, XSDB
+Zto2Q-4Jets_Bin-HT-100to400                    | 6328       | XSDB       | generator value, XSDB
+Zto2Q-4Jets_Bin-HT-400to800                    | 145.1      | XSDB       | generator value, XSDB
+Zto2Q-4Jets_Bin-HT-800to1500                   | 12.9       | XSDB       | generator value, XSDB
+Zto2Q-4Jets_Bin-HT-1500to2500                  | 0.8541     | XSDB       | generator value, XSDB
+Zto2Q-4Jets_Bin-HT-2500                        | 0.05684    | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-200to400                      | 1.96e+06   | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-400to600                      | 97400      | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-600to800                      | 13560      | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-800to1000                     | 3010       | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-1000to1200                    | 890.3      | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-1200to1500                    | 384.8      | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-1500to2000                    | 127.3      | XSDB       | generator value, XSDB
+QCD-4Jets_Bin-HT-2000                          | 26.26      | XSDB       | generator value, XSDB
+#WWtoLNu2Q                                     | 48.9       | XSDB       | generator value, XSDB; contained in WW
+#WZto2L2Q                                      | 7.57       | XSDB       | generator value, XSDB; contained in WZ
+WW                                             | 80.2       | XSDB       | generator value, XSDB
+WZ                                             | 29.1       | XSDB       | generator value, XSDB
+ZZ                                             | 12.8       | XSDB       | generator value, XSDB

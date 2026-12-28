@@ -244,13 +244,14 @@ def plan(sample, args):
 
 
 def in_cmssw(args, lines, folder, ask=False):
-    """Run shell lines in the CMSSW environment of the el7 container. Returns their output or, with ask (the user
+    """Run shell lines in the CMSSW environment of the container. Returns their output or, with ask (the user
     can type an answer in the terminal), the exit code."""
+    soft = core.software(None if args.status else args.year)
     number, script = tempfile.mkstemp(prefix="crab_commands_", suffix=".sh", dir=folder)   # two -status can run at the same time
     with os.fdopen(number, "w") as f:
         f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nset -e\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
-                "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (core.ARCH, args.cmssw, folder, "\n".join(lines)))
-    command = [core.CONTAINER, "--command-to-run", "/bin/bash", script]
+                "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (soft.arch, args.cmssw, folder, "\n".join(lines)))
+    command = [soft.container, "--command-to-run", "/bin/bash", script]
     try:
         if ask:
             return subprocess.call(command)
@@ -300,7 +301,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
         with open(pset, "w") as f:
             # CRAB sets the input files itself. The skim only needs the year and the sample, after OVERRIDES has run.
             named = "import os as _os\n_os.environ['A1_INPUT'] = '/store/any/%s/%s/'\n" % (p["campaign"], p["primary"])
-            skim = core.PRESELECT if args.skim != "none" else ""
+            skim = core.preselect(year) if args.skim != "none" else ""
             if skim and text.count(skim) != 1:
                 sys.exit("\nunexpected cmsRun configuration, cannot prepare it for CRAB")
             f.write((text.replace(skim, named + skim) if skim else text) +
@@ -337,7 +338,7 @@ def run(samples, is_data, year, args, steps):
     if len(plans) > 1:
         lines.append("%-44s %8s %7d %9.0f %8.1f" % (("all %d samples" % len(plans), core.events_text(sum(p["events"] for p in plans))) +
                                                     tuple(sum(p[x] for p in plans) for x in ("jobs", "hours", "gb"))))
-    core.table([("Setup", "%s, CRAB, %s" % (core.RELEASE, {"none": "no skim", "lepton": "early cuts before GloParT only",
+    core.table([("Setup", "%s, CRAB, %s" % (core.software(year).release, {"none": "no skim", "lepton": "early cuts before GloParT only",
                                                            "stepB": "skim: early cuts before GloParT, then the cuts of step B"}[args.skim])),
                 ("Samples", lines), ("Output site", SITES[args.store])] +
                ([("Lumi mask", "%s: the numbers above are those of the whole samples" % core.near(args.lumi_mask))] if args.lumi_mask else []))
@@ -491,7 +492,7 @@ def to_batch(p, jobs, info, workdir, args):
         os.makedirs(place, exist_ok=True)
         queue.append("%s %s" % (job, core.on_eos(os.path.join(place, "%s_%s.root" % (p["name"], job)))))
     with open(os.path.join(folder, "rescue.sh"), "w") as f:
-        f.write(RESCUE.replace("@CONTAINER@", core.CONTAINER))
+        f.write(RESCUE.replace("@CONTAINER@", core.software(info["year"]).container))
     os.chmod(os.path.join(folder, "rescue.sh"), 0o755)
     with open(os.path.join(folder, "rescue.sub"), "w") as f:
         f.write(RESCUE_SUB % {"folder": folder, "archive": core.on_eos(archive), "output": p["name"] + ".root", "proxy": args.proxy,
