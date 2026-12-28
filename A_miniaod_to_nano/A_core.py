@@ -616,10 +616,8 @@ def period(processed, is_data):
     return m.group(1) if m.group(1) != "2016" else "2016APV" if "HIPM" in processed else "2016noAPV"
 
 
-def full_names(words, listed):
-    """Primary dataset names for the names given with -sample: short names, as in the names of the Nano
-    files, of the samples in the file listed (also those after a #), or full names, separated by
-    commas or spaces."""
+def known_names(listed):
+    """{short name, as in the names of the Nano files: [primary dataset names]} of the samples in this file, also those after a #"""
     known = {}
     with open(listed) as f:
         text = f.read()
@@ -630,7 +628,13 @@ def full_names(words, listed):
     for word, several in known.items():   # versions of one sample: the one without a # counts
         active = [x for x in several if re.search(r"^\s*%s(\s|$)" % re.escape(x), text, re.M)]
         known[word] = active if len(active) == 1 else several
-    names = []
+    return known
+
+
+def full_names(words, listed):
+    """Primary dataset names for the names given with -sample: short names of the samples in the file listed,
+    or full names, separated by commas or spaces."""
+    known, names = known_names(listed), []
     for word in re.split(r"[\s,\[\]]+", " ".join(words)):
         if not word:
             continue
@@ -1567,8 +1571,8 @@ def parse(year, doc):
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
     args.cmssw = args.cmssw or "%s/cmssw_areas/%s" % (eos, software(None if args.status else year).area)
-    if (args.resubmit or args.close) and not (args.status and args.sample):
-        ap.error("-resubmit and -close need -status and -sample, for example  -status -resubmit -sample TTToHadronic")
+    if (args.resubmit or args.close) and not (args.status and args.sample and year):   # the same sample may be open for several periods
+        ap.error("-resubmit and -close need -status, -year and -sample, for example  -year 2017 -status -resubmit -sample TTToHadronic")
     if args.resubmit and args.close:
         ap.error("-resubmit or -close, not both")
     if args.status:   # it shows the batch runs of all periods
@@ -1629,7 +1633,11 @@ def main(year=None, doc=None):
                      "%s/PhysicsTools/NanoTuples is empty. Try another lxplus node." % (args.cmssw, part))
     hours = check_proxy(args.proxy)
 
-    names = full_names(args.sample, args.samples) if args.sample else read_samples(args.samples)
+    import A_join
+    if args.sample:
+        names = full_names(args.sample, args.samples)
+    else:   # -join: all samples that have files, also those after a #, which are often the finished ones
+        names = A_join.samples_made(args, year) if args.join else read_samples(args.samples)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         samples = list(pool.map(lambda n: look_up(n, year, args), names))
     is_data = samples[0]["is_data"]
@@ -1637,7 +1645,6 @@ def main(year=None, doc=None):
         sys.exit("\nData and MC need different configurations: run them separately")
     if len({(x["outdir"], x["name"]) for x in samples}) < len(samples):
         sys.exit("\nTwo of the samples would get the same output names")
-    import A_join
     if args.join:
         return A_join.run(samples, year, args)
     if args.where != "local":

@@ -580,7 +580,7 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
                     for x in rest]
             if rest and min(over) > 0 and not may_stop:
                 return ["%s: the last %d jobs hang (over %d h). To stop CRAB for this sample and send them to batch: "
-                        "-status -resubmit -sample %s" % (p["name"], len(rest), HANG // 3600, p["name"])]
+                        "-year %s -status -resubmit -sample %s" % (p["name"], len(rest), HANG // 3600, info["year"], p["name"])]
             if rest and min(over) > 0:
                 text = in_cmssw(args, ["%s kill -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                 with open(os.path.join(workdir, "submit.log"), "a") as f:
@@ -691,10 +691,10 @@ def status_lines(runs, args):
             done, failed, running, copying = [jobs.get(x, 0) for x in ("finished", "failed", "running", "transferring")]
             line = "%-40s %6d %6d %6d %6d %6d %6d" % (p["name"][:40], total, total - done - failed - running - copying,
                                                       running, copying, done, failed)
-            if args.close and p["name"] in wanted or rescue_book(workdir, p).get("close"):
+            if args.close and info["year"] == args.year and p["name"] in wanted or rescue_book(workdir, p).get("close"):
                 lines.append(line + "   " + close_sample(p, info, workdir, args, jobs))
                 continue
-            asked = args.resubmit and p["name"] in wanted
+            asked = args.resubmit and info["year"] == args.year and p["name"] in wanted
             if asked and jobs.get("failed", 0) > len(rescue_book(workdir, p)["batch"]):
                 many = [x for x in failed_jobs(p, workdir, args) if x not in rescue_book(workdir, p)["batch"]]
                 line += "   sent again" if many and crab_resubmit(p, many, [], workdir, args) else "   NOT sent again, see submit.log"
