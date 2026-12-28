@@ -556,14 +556,16 @@ def rescue(p, info, workdir, args, jobs):
                 lines.append("%s: %d failed jobs could not be sent to batch, see submit.log" % (p["name"], len(lost)))
         elif tail:
             rest = [x for x in details.values() if x["State"] not in ("finished", "failed", "killed")]
-            since = [max([t for t in (x.get("StartTimes") if x["State"] in ("running", "transferring") else None) or x.get("SubmitTimes") or []
-                          if t > 0] or [time.time()]) for x in rest]
-            if rest and time.time() - max(since) > HANG:
+            # over the time since the last start or submission; a slow job may run for the time that it asked for
+            over = [time.time() - max([t for t in x.get("StartTimes" if x["State"] in ("running", "transferring") else "SubmitTimes") or []
+                                       if t > 0] or [time.time()]) - (max(HANG, 60 * p["minutes"]) if x["State"] == "running" else HANG)
+                    for x in rest]
+            if rest and min(over) > 0:
                 text = in_cmssw(args, ["%s kill -d '%s' --proxy '%s'" % (CRAB, project, args.proxy)], workdir)
                 with open(os.path.join(workdir, "submit.log"), "a") as f:
                     f.write(text)
                 book["killed"] = True
-                lines.append("%s: the last %d jobs hang for over %d h; CRAB stopped, the next -status sends them to batch" % (
+                lines.append("%s: the last %d jobs hang (over %d h); CRAB stopped, the next -status sends them to batch" % (
                     p["name"], len(rest), HANG // 3600))
         with open(os.path.join(folder, "jobs.json"), "w") as f:
             json.dump(book, f)
@@ -622,6 +624,11 @@ def status_lines(runs, args):
             batch = batch_states(workdir, p, rescue_book(workdir, p))
             if batch:
                 line += "   on batch: %s" % ", ".join("%d %s" % (n, x.lower()) for x, n in collections.Counter(batch.values()).items())
+                bad = [(job, x) for job, x in batch.items() if x in ("FAILED", "REMOVED", "HELD")]
+                if bad:
+                    cluster, number = rescue_book(workdir, p)["batch"][bad[0][0]]
+                    actions.append("%s: job %s %s on batch, see %s" % (p["name"], bad[0][0], bad[0][1].lower(), core.near(os.path.join(
+                        workdir, "rescue_" + p["name"], "%s.%d.out" % (cluster, number)))))
             if done + sum(x == "DONE" for x in batch.values()) == total:
                 script = os.path.join(workdir, "count.py")
                 with open(script, "w") as f:
