@@ -540,6 +540,8 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
             x["State"] == "failed" or x["State"] == "killed" and book["killed"])), key=int)
         lines = []
         twice = set(lost) & set(book["again"])
+        if twice and time.time() - book.get("time", 0) < 1800:   # they still look failed until CRAB takes them up: not to batch as well
+            return ["%s: failed jobs were repeated on CRAB less than 30 min ago" % p["name"]]
         if len(lost) > MAX_BATCH or len(lost) + len(book["batch"]) > MAX_BATCH and not twice:
             if time.time() - book.get("time", 0) < 1800:   # CRAB needs some minutes to take them up
                 return ["%s: failed jobs were repeated on CRAB less than 30 min ago" % p["name"]]
