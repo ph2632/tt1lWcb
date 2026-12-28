@@ -1488,6 +1488,9 @@ def parse(year, doc):
                     "CRAB jobs that failed for good, at other sites or on batch, and prints a line for each such action")
     ap.add_argument("-resubmit", action="store_true", help="with -status and -sample: repeat the failed CRAB jobs of these samples on CRAB, "
                     "not on batch; if only the last few jobs hang, stop the CRAB task (crab kill) and send them to batch at the next -status")
+    ap.add_argument("-join", action="store_true", help="with -submit: join the small Nano files of the complete samples on batch; -status then "
+                    "checks the joined files, puts them in the place of the small ones, and deletes those")
+    ap.add_argument("-size", type=float, metavar="GB", default=1.0, help="-join: size of a joined file (default: %(default)s)")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
     ap.add_argument("-sample", nargs="+", metavar="NAME",
@@ -1560,6 +1563,12 @@ def main(year=None, doc=None):
         import A_grid
         grid = A_grid.View(args)
         batch = open_batch_runs(args) if not grid.runs or glob.glob(os.path.join(args.workdir, "*_batch_*")) else []
+        import A_join
+        lines = A_join.status(args)
+        if lines:
+            table([("Joining files", lines)])
+            if not grid.runs and not glob.glob(os.path.join(args.workdir, "*_batch_*")):
+                return
         show_status(batch, args.watch, grid.look)
         return
     close_runs(args)
@@ -1579,7 +1588,16 @@ def main(year=None, doc=None):
         sys.exit("\nData and MC need different configurations: run them separately")
     if len({(x["outdir"], x["name"]) for x in samples}) < len(samples):
         sys.exit("\nTwo of the samples would get the same output names")
+    import A_join
+    if args.join:
+        return A_join.run(samples, year, args)
     if args.where != "local":
+        joined = A_join.joined(args, year)
+        if any(x["name"] in joined for x in samples):
+            print("LEFT OUT, complete and joined already: %s" % ", ".join(x["name"] for x in samples if x["name"] in joined))
+            samples = [x for x in samples if x["name"] not in joined]
+            if not samples:
+                sys.exit("Nothing to do")
         double = other_route(samples, args)
         if double:
             print("LEFT OUT, made %s already: %s" % ("on the grid" if args.where == "batch" else "on batch", ", ".join(double)))

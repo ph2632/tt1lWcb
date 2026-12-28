@@ -1,0 +1,242 @@
+"""Last part of step 01: join the many small Nano files of a complete sample into files of about -size GB.
+
+-join submits one small batch job per joined file; the jobs run A_join_files.py, which compares each file with its inputs.
+The next -status counts the events of the joined files. Only if all events of DAS are there, it exchanges the files: the small
+ones leave the folder, the joined ones <sample>_joined_<k>_of_<n>.root enter it, the sample gets a line in
+A1_joined_<year>.txt, so that it is not made again, and the small files are deleted. The folder never holds both kinds."""
+import collections
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import A_core as core
+
+SETUP = """source /cvmfs/cms.cern.ch/cmsset_default.sh
+export SCRAM_ARCH=%s
+cd /cvmfs/cms.cern.ch/%s/cms/cmssw/%s/src
+eval "$(scramv1 runtime -sh)"
+""" % (core.ARCH, core.ARCH, core.RELEASE)
+
+WORKER = r"""#!/bin/bash
+# usage: join.sh <joined file> <list of files> <A_join_files.py>
+if [ "$IN_EL7" != "1" ]; then
+    export IN_EL7=1
+    exec @CONTAINER@ --command-to-run /bin/bash "$0" "$@"
+fi
+set -e
+LIST=$(readlink -f "$2"); CODE=$(readlink -f "$3")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/A1_XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+@SETUP@
+cd "$WORK"
+python "$CODE" join "$1" "$LIST"
+"""
+
+SUBMIT = """universe = vanilla
+executable = join.sh
+arguments = $(target) $BASENAME(list) A_join_files.py
+transfer_input_files = %(code)s, $(list)
+transfer_output_files = ""
+should_transfer_files = YES
+MY.SendCredential = True
+request_memory = 2500
+request_disk = %(disk)d
++MaxRuntime = 10800
+max_retries = 2
+output = log/$(ClusterId).$(ProcId).out
+error = log/$(ClusterId).$(ProcId).err
+log = log/$(ClusterId).log
+queue target, list from jobs.txt
+"""
+
+
+def book(args, year):
+    return os.path.join(os.path.dirname(args.workdir), "A1_joined_%s.txt" % year)
+
+
+def joined(args, year):
+    """Names of the samples that are joined: they are complete and are not made again."""
+    if args.tag or not os.path.exists(book(args, year)):
+        return set()
+    with open(book(args, year)) as f:
+        return {line.split()[0] for line in f if line.strip() and not line.startswith("#")}
+
+
+def small_files(sample):
+    """The files of A1 of one sample: from batch in the folder itself, from CRAB in folders below it"""
+    batch = [x for x in glob.glob("%s/%s_*.root" % (sample["outdir"], sample["name"]))
+             if re.match(re.escape(sample["name"]) + r"_[0-9A-F]{8}(-[0-9A-F-]+)?\.root$", os.path.basename(x))]
+    crab = [x for x in glob.glob("%s/%s/*/*/*/%s_*.root" % (sample["outdir"], sample["primary"], sample["name"]))
+            if re.match(re.escape(sample["name"]) + r"_\d+\.root$", os.path.basename(x))]
+    return sorted(batch), sorted(crab)
+
+
+def groups(files, size):
+    """The files in groups of about this many GB each"""
+    sizes = [os.path.getsize(x) / 1e9 for x in files]
+    n = max(1, int(round(sum(sizes) / size)))
+    result, total = [[] for _ in range(n)], 0
+    for x, gb in zip(files, sizes):
+        result[min(n - 1, int(n * total / max(sum(sizes), 1e-9)))].append(x)
+        total += gb
+    return [x for x in result if x]
+
+
+def open_runs(args):
+    """[(folder, information)] of the runs that join files and are not finished"""
+    runs = []
+    for path in sorted(glob.glob(os.path.join(args.workdir, "*_join_*", "join.json"))):
+        with open(path) as f:
+            runs.append((os.path.dirname(path), json.load(f)))
+    return runs
+
+
+def run(samples, year, args):
+    """Submit the jobs for these samples, or only show the plan without -submit."""
+    import A_grid
+    busy = {x["name"] for _, info in open_runs(args) if info["year"] == year for x in info["samples"]}
+    in_queue = core.in_queue(args)
+    on_grid = {p["name"] for _, info in A_grid.open_runs(args) if info["year"] == year for p in info["plans"] if p.get("task") and not p.get("complete")}
+    plan, rows = [], []
+    for x in samples:
+        batch, crab = small_files(x)
+        files, whole, why = batch or crab, sum(f["events"] for f in x["every"]), ""
+        if x["name"] in joined(args, year):
+            why = "joined already"
+        elif x["name"] in busy:
+            why = "being joined now"
+        elif x["name"] in on_grid or any(os.path.basename(f).startswith(x["name"] + "_") for f in in_queue):
+            why = "still being made"
+        elif batch and crab:
+            why = "LEFT OUT: files of batch and of CRAB"
+        elif not files or batch and len(batch) != len(x["every"]):
+            why = "not complete: %d of %d files" % (len(files), len(x["every"]))
+        if why:
+            rows.append("%-44s %s" % (x["name"], why))
+            continue
+        parts = groups(files, args.size)
+        rows.append("%-44s %5d files, %6.2f GB  ->  %d" % (x["name"], len(files), sum(map(os.path.getsize, files)) / 1e9, len(parts)))
+        plan.append({"name": x["name"], "dataset": x["dataset"], "outdir": x["outdir"], "whole": whole, "parts": parts,
+                     "targets": ["%s_joined_%d_of_%d.root" % (x["name"], n, len(parts)) for n in range(1, len(parts) + 1)]})
+    core.table([("Samples", rows)])
+    if not plan:
+        return
+    jobs = sum(len(x["parts"]) for x in plan)
+    if not args.submit:
+        core.table([("Jobs", "%d on batch; nothing is submitted without  -submit" % jobs)])
+        return
+    folder = os.path.join(args.workdir, "%s_join_%s" % (year, time.strftime("%Y%m%d_%H%M%S")))
+    os.makedirs(os.path.join(folder, "log"))
+    lines, biggest = [], 0
+    for x in plan:
+        x["tmp"] = os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, "tmp", "join", x["name"])
+        os.makedirs(x["tmp"], exist_ok=True)
+        x["jobs"] = list(range(len(lines), len(lines) + len(x["parts"])))
+        for target, part in zip(x["targets"], x["parts"]):
+            name = os.path.join(folder, target[:-len(".root")] + ".txt")
+            with open(name, "w") as f:
+                f.write("\n".join(core.on_eos(y) for y in part) + "\n")
+            lines.append("%s %s" % (core.on_eos(os.path.join(x["tmp"], target)), name))
+            biggest = max(biggest, sum(map(os.path.getsize, part)))
+    with open(os.path.join(folder, "jobs.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(folder, "join.sh"), "w") as f:
+        f.write(WORKER.replace("@CONTAINER@", core.CONTAINER).replace("@SETUP@", SETUP.strip()))
+    os.chmod(os.path.join(folder, "join.sh"), 0o755)
+    code = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A_join_files.py")
+    shutil.copy(code, folder)
+    with open(os.path.join(folder, "join.sub"), "w") as f:
+        f.write(SUBMIT % {"code": os.path.join(folder, "A_join_files.py"), "disk": int(4 * biggest / 1e3) + 2000000})
+    p = subprocess.run(["condor_submit", "join.sub"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    found = re.search(r"submitted to cluster (\d+)", p.stdout)
+    if not found:
+        shutil.rmtree(folder)
+        sys.exit("\ncondor_submit failed:\n" + p.stdout)
+    with open(os.path.join(folder, "join.json"), "w") as f:
+        json.dump({"year": year, "tag": args.tag, "cluster": found.group(1), "samples": plan}, f, indent=1)
+    core.table([("Submitted", "%d jobs, cluster %s. When they have ended, -status checks and exchanges the files" % (jobs, found.group(1)))])
+
+
+def count(files, folder):
+    """(files, events kept, events read) from the files themselves"""
+    script, names = os.path.join(folder, "count.sh"), os.path.join(folder, "count.txt")
+    with open(names, "w") as f:
+        f.write("\n".join(core.on_eos(x) for x in files) + "\n")
+    with open(script, "w") as f:
+        f.write("#!/bin/bash\n%spython '%s' count '%s'\n" % (SETUP, os.path.join(folder, "A_join_files.py"), names))
+    p = subprocess.run([core.CONTAINER, "--command-to-run", "/bin/bash", script], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    found = re.search(r"COUNTED (\d+) files, (\d+) events kept, (\d+) events read", p.stdout)
+    return tuple(int(x) for x in found.groups()) if found else None
+
+
+def exchange(x, info, folder, args):
+    """Check the joined files of one sample and put them in the place of the small ones. If this is stopped at any point,
+    the next call goes on from there. Returns what was done, or what is wrong."""
+    new = [os.path.join(x["outdir"], t) for t in x["targets"]]
+    made = [os.path.join(x["tmp"], t) for t in x["targets"]]
+    found = count([b if os.path.exists(b) else a for a, b in zip(new, made)], folder)
+    if not found or found[0] != len(new) or found[2] != x["whole"]:
+        return "%s: NOT exchanged, joined files have %s of %d events" % (x["name"], found[2] if found else "unknown", x["whole"])
+    away = os.path.join(x["tmp"], "small")
+    os.makedirs(away, exist_ok=True)
+    small = [f for part in x["parts"] for f in part]
+    for f in small:
+        if os.path.exists(f):
+            os.rename(f, os.path.join(away, os.path.basename(f)))
+    for a, b in zip(made, new):
+        if os.path.exists(a):
+            os.rename(a, b)
+    if any(os.path.exists(f) for f in small) or not all(os.path.exists(b) for b in new):
+        return "%s: exchange not finished, the next -status goes on" % x["name"]
+    if not info["tag"] and x["name"] not in joined(args, info["year"]):
+        path = book(args, info["year"])
+        head = "" if os.path.exists(path) else "# Complete samples whose Nano files are joined: name, joined files, small files before, events kept, events read, dataset\n"
+        with open(path, "a") as f:
+            f.write(head + "%-44s %4d %6d %11d %12d  %s\n" % (x["name"], len(new), len(small), found[1], found[2], x["dataset"]))
+    for f in small:
+        gone = os.path.join(away, os.path.basename(f))
+        if os.path.exists(gone):
+            os.remove(gone)
+    shutil.rmtree(x["tmp"])
+    return "%s: %d files joined into %d, all %d events there" % (x["name"], len(small), len(new), found[2])
+
+
+def status(args):
+    """Lines for -status, after exchanging the files of the samples whose jobs have ended well"""
+    lines = []
+    for folder, info in open_runs(args):
+        lock = os.path.join(folder, "lock")
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 3600:   # left by a -status that was stopped
+            os.rmdir(lock)
+        try:
+            os.mkdir(lock)
+        except OSError:
+            lines.append("another -status is working on %s" % os.path.basename(folder))
+            continue
+        try:
+            jobs = core.job_states(os.path.join(folder, "log", info["cluster"] + ".log"), sum(len(x["parts"]) for x in info["samples"]))
+            for x in info["samples"]:
+                if x.get("done"):
+                    continue
+                states = collections.Counter(jobs[n]["state"] for n in x["jobs"])
+                if set(states) == {"DONE"}:
+                    lines.append(exchange(x, info, folder, args))
+                    x["done"] = not os.path.exists(x["tmp"])
+                    with open(os.path.join(folder, "join.json"), "w") as f:
+                        json.dump(info, f, indent=1)
+                else:
+                    lines.append("%s: %s" % (x["name"], ", ".join("%d %s" % (k, s.lower()) for s, k in states.items())))
+                    bad = [n for n in x["jobs"] if jobs[n]["state"] in ("FAILED", "REMOVED", "HELD")]
+                    if bad:
+                        lines[-1] += ", see %s" % core.near(os.path.join(folder, "log", "%s.%d.err" % (info["cluster"], bad[0])))
+        finally:
+            os.rmdir(lock)
+        if all(x.get("done") for x in info["samples"]):
+            shutil.rmtree(folder)
+    return lines
