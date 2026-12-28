@@ -77,9 +77,9 @@ def small_files(sample):
 
 
 def groups(files, size):
-    """The files in groups of about this many GB each"""
+    """The files in groups of one to two times this many GB, close to one time for a large sample"""
     sizes = [os.path.getsize(x) / 1e9 for x in files]
-    n = max(1, int(round(sum(sizes) / size)))
+    n = max(1, int(sum(sizes) / size))
     result, total = [[] for _ in range(n)], 0
     for x, gb in zip(files, sizes):
         result[min(n - 1, int(n * total / max(sum(sizes), 1e-9)))].append(x)
