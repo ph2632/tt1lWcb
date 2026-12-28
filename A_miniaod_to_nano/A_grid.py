@@ -632,7 +632,12 @@ def close_sample(p, info, workdir, args, jobs):
     if bad or not read:
         return "NOT closed yet: %d damaged files in %s" % (bad, on_disk(p, info))
     p["complete"], p["closed"] = read, [files, total]
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % info["year"]), "a") as f:
+    path, others = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % info["year"]), []
+    if os.path.exists(path):   # one line per sample
+        with open(path) as f:
+            others = [x for x in f if x.split()[:1] != [p["name"]]]
+    with open(path, "w") as f:
+        f.writelines(others)
         f.write("%s %d %d %d %d %s\n" % (p["name"], read, p["whole"], files, total, time.strftime("%Y-%m-%d_%H:%M")))
     return "closed with %d of %d events (%.2f%% missing), %d of %d files" % (read, p["whole"], 100 - 100.0 * read / p["whole"], files, total)
 
