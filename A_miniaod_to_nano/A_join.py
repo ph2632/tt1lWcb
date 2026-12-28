@@ -142,6 +142,8 @@ def run(samples, year, args):
             why = "LEFT OUT: files of batch and of CRAB"
         elif not files or batch and len(batch) != len(x["every"]):
             why = "not complete: %d of %d files" % (len(files), len(x["every"]))
+        elif not all(map(os.path.getsize, files)):   # what a failed copy leaves
+            why = "not complete: %d of %d files are empty" % (sum(not os.path.getsize(f) for f in files), len(files))
         if why:
             rows.append("%-44s %s" % (x["name"], why))
             continue
