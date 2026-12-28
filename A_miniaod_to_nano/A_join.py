@@ -67,6 +67,15 @@ def joined(args, year):
         return {line.split()[0] for line in f if line.strip() and not line.startswith("#")}
 
 
+def closed(year):
+    """{sample: events} of the CRAB samples that -status -close ended without their last jobs: they have fewer events than DAS"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % year)
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return {line.split()[0]: int(line.split()[1]) for line in f if line.strip() and not line.startswith("#")}
+
+
 def small_files(sample):
     """The files of A1 of one sample: from batch in the folder itself, from CRAB in folders below it"""
     batch = [x for x in glob.glob("%s/%s_*.root" % (sample["outdir"], sample["name"]))
@@ -106,6 +115,8 @@ def run(samples, year, args):
     for x in samples:
         batch, crab = small_files(x)
         files, whole, why = batch or crab, sum(f["events"] for f in x["every"]), ""
+        if crab and not args.tag:
+            whole = closed(year).get(x["name"], whole)
         if x["name"] in joined(args, year):
             why = "joined already"
         elif x["name"] in busy:
