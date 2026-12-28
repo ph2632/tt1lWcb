@@ -510,7 +510,7 @@ def on_disk(p, info):
 
 def rescue(p, info, workdir, args, jobs, may_stop=False):
     """Jobs that failed for good (CRAB has repeated them itself where it can) go to batch if they are few. If they are many,
-    CRAB repeats them once without the sites where they failed. If only a few jobs are left and hang, -status says so;
+    CRAB repeats them once without the sites where they failed, and those that fail again go to batch. If only a few jobs are left and hang, -status says so;
     with may_stop (-resubmit) the CRAB task is stopped (single jobs cannot be), and they go to batch at the next -status.
     What is done goes to repairs.txt, of which -status shows the end; returns what else the user should know."""
     total, done = sum(jobs.values()), jobs.get("finished", 0)
@@ -539,12 +539,15 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
         lost = sorted((j for j, x in details.items() if j not in book["batch"] and (
             x["State"] == "failed" or x["State"] == "killed" and book["killed"])), key=int)
         lines = []
-        if len(lost) + len(book["batch"]) > MAX_BATCH:
+        twice = set(lost) & set(book["again"])
+        if len(lost) > MAX_BATCH or len(lost) + len(book["batch"]) > MAX_BATCH and not twice:
             if time.time() - book.get("time", 0) < 1800:   # CRAB needs some minutes to take them up
                 return ["%s: failed jobs were repeated on CRAB less than 30 min ago" % p["name"]]
-            if set(lost) & set(book["again"]):
+            if twice:
                 return ["%s: %d jobs failed again on CRAB, too many for batch: look at the site" % (p["name"], len(lost))]
-            sites = collections.Counter(([y for y in details[j].get("SiteHistory", []) if y != "Unknown"] or ["?"])[-1] for j in lost)
+            # the sites where the jobs themselves failed; a failed copy to EOS (codes 60xxx) says nothing about the site
+            own = [j for j in lost if not str((details[j].get("Error") or [""])[0]).startswith("60")]
+            sites = collections.Counter(([y for y in details[j].get("SiteHistory", []) if y != "Unknown"] or ["?"])[-1] for j in own)
             avoid = sorted(set(AVOID) | {x for x, n in sites.items() if x != "?" and n >= 0.1 * len(lost)})
             try:
                 copies = core.list_sites(p["dataset"])
