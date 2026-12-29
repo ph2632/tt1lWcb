@@ -20,6 +20,9 @@ LAYER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "glopart_v03_la
 # Conditions and era of the central NanoAODv15 (TOP-RunIII2024Summer24NanoAODv15-00001)
 YEARS = {"2024": dict(campaign="RunIII2024Summer24MiniAODv6", era="Run3_2024",
                       mc="150X_mcRun3_2024_realistic_v2", data="150X_dataRun3_v2")}
+ALLOW_FULL_2024 = False   # True after Antonis has approved the storage for the full 2024 samples
+TEST_EVENTS = 100000      # largest -events without that approval
+GRID_CHECKED = True       # CRAB against the batch script, 29 Dec 2026: 4380 events, 510 kept, all variables the same, scores within 6e-5
 NOT_PREPARED = ["2022", "2022EE", "2023", "2023BPix", "2025"]
 SCORES = "GloParT v3: all 374 scores"
 # as NANO in A_core.py, from 1000 to 5000 events of the 2024 signal on 28 Dec 2026: kB per event, kB per file, number of variables
@@ -55,14 +58,20 @@ KEEP_HLT = """IsoMu24 IsoMu24_eta2p1 IsoMu27 Mu50 HighPtTkMu100 CascadeMu100 Ele
  AK8PFJet230_SoftDropMass40_PNetBB0p06 AK8PFJet250_SoftDropMass40_PNetBB0p06 Photon175 Photon200""".split()
 # ---- -where batch and grid, and the cuts of step B (A_run3_skim.py)
 SKIM = "A_run3_skim.py"        # written as skim_core.py in the jobs
-MEMORY_GRID = 3000             # MB; cmsRun peaked at 2.3 GB
-# percentage of the events in the final file, by the start of the sample name: estimated from the similar samples of 2017
+MEMORY_GRID = 3000             # MB; cmsRun peaked at 2.5 GB
+# percentage of the events in the final file, by the start of the sample name: measured with 1000 to 10000 events (29 Dec 2026: signal,
+# tt, ttW, ttZ, ttH, DY and W above 100 GeV, data of 2024G), else from the bins beside it or the similar samples of 2017
 KEPT = {name: float(x) / 100 for name, x in (line.split() for line in """
-TTtoLNuCB 12.1;TTtoLNu2Q 9.6;TTto2L2Nu 14.1;TTto4Q 0.04;TTBBtoLNu2Q 13.6;TBbarto2Q 0.02;TbarBto2Q 0.02;TBbartoL 2.9;TbarBtoL 2.9
+DYto2L-2Jets_Bin-MLL-50-PTLL-100 9.9;DYto2L-2Jets_Bin-MLL-50-PTLL-200 36.6;DYto2L-2Jets_Bin-MLL-50-PTLL-400 48.9
+DYto2L-2Jets_Bin-MLL-50-PTLL-600 49;TTH-HtoNon2B 16.6;WtoLNu-2Jets_Bin-1J-PTLNu-40 0.1
+WtoLNu-2Jets_Bin-1J-PTLNu-100 0.5;WtoLNu-2Jets_Bin-1J-PTLNu-200 5;WtoLNu-2Jets_Bin-1J-PTLNu-400 15
+WtoLNu-2Jets_Bin-1J-PTLNu-600 25;WtoLNu-2Jets_Bin-2J-PTLNu-40 0.8;WtoLNu-2Jets_Bin-2J-PTLNu-100 5.4
+WtoLNu-2Jets_Bin-2J-PTLNu-200 25.8;WtoLNu-2Jets_Bin-2J-PTLNu-400 35;WtoLNu-2Jets_Bin-2J-PTLNu-600 40
+TTtoLNuCB 11.5;TTtoLNu2Q 9.5;TTto2L2Nu 12.8;TTto4Q 0.04;TTBBtoLNu2Q 13.6;TBbarto2Q 0.02;TbarBto2Q 0.02;TBbartoL 2.9;TbarBtoL 2.9
 TbarBQtoLNu 1.1;TBbarQtoLNu 1.1;TbarBQto2Q 0.02;TBbarQto2Q 0.02;TbarWplustoLNu2Q 8.3;TWminustoLNu2Q 8.3;TbarWplusto2L2Nu 8.3
-TWminusto2L2Nu 8.3;TbarWplusto4Q 0.04;TWminusto4Q 0.04;TTLNu 26.9;TTW-WtoQQ 12.6;TTLL 19.5;TTNuNu 10;TTZ-ZtoQQ 12.1;TTH 16.4
+TWminusto2L2Nu 8.3;TbarWplusto4Q 0.04;TWminusto4Q 0.04;TTLNu 25.4;TTW-WtoQQ 12.6;TTLL 38;TTNuNu 10;TTZ-ZtoQQ 12.1;TTH 16.4
 WtoLNu-2Jets 5;DYto2L-2Jets 5;DYto2L-4Jets 0.1;Wto2Q 0.03;Zto2Q 0.04;QCD-4Jets 0.04;WWtoLNu2Q 3.0;WZto2L2Q 4.7
-Muon0 0.6;Muon1 0.6;EGamma0 1.0;EGamma1 1.0""".strip().replace(";", "\n").splitlines())}
+Muon0 0.25;Muon1 0.25;EGamma0 0.26;EGamma1 0.26""".strip().replace(";", "\n").splitlines())}
 SKIMMED = 4.4                  # kB per event in the final file
 NHID, NRAW, BITS = 256, 374, 12                # hidden features, raw scores, bits of the mantissa that are kept
 
@@ -146,6 +155,11 @@ def not_ready(year, args):
     """Text if this cannot be done for a period of Run 3 yet, else None"""
     if year in NOT_PREPARED:
         return "%s is not prepared yet; of Run 3 only 2024 is" % year
+    if args.where == "grid" and not GRID_CHECKED:
+        return "-where grid is blocked for Run 3 until the files of the CRAB test are checked (GRID_CHECKED in A_run3.py); -where batch works"
+    if (args.submit or args.where == "local") and not args.join and not ALLOW_FULL_2024 and not (args.events and args.events <= TEST_EVENTS):
+        return ("full samples of Run 3 are not allowed before Antonis has approved their storage (ALLOW_FULL_2024 in A_run3.py). "
+                "For a test use -tag NAME and -events N, at most %d" % TEST_EVENTS)
 
 
 # ---- in the job, after cmsRun -------------------------------------------------------------------------------------

@@ -288,7 +288,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
     if new:   # python 3; A_run3.py takes the place of A_variables.py
         layer = os.path.basename(core.run3.LAYER)
         copies.update({"A_variables.py": "A_run3.py", layer: layer})
-        trim, job = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, layer), JOB.replace("python ", "python3 ")
+        trim, job = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, layer), JOB.replace("python ", "python3 ").replace(" -p PSet.py", " PSet.py")   # -p: not in CMSSW_15
     if args.skim == "stepB":
         copies.update({"skim_core.py": core.run3.SKIM if new else "skim_core.py", "needed.txt": "B1_branches_%s.txt" % year})
     for target, name in copies.items():
@@ -495,7 +495,7 @@ def to_batch(p, jobs, info, workdir, args):
                 f.write("%s\ncrab preparelocal, %s: %r\n" % (text, p["name"], error))
             return None
         packed = shutil.make_archive(os.path.join(scratch, "packed"), "gztar", scratch, "job")
-        store = os.path.join(core.area(info["store"], info["year"]), info["year"], "tmp", "rescue")
+        store = os.path.join(on_disk(p, info).rsplit("/", 3)[0], "tmp", "rescue")      # <Nano folder, or that of -tag>/<year>
         os.makedirs(store, exist_ok=True)
         archive = os.path.join(store, "%s_%s.tgz" % (p["request"], time.strftime("%Y%m%d_%H%M%S")))
         shutil.copyfile(packed, archive)
