@@ -48,6 +48,7 @@ request_memory = 2500
 request_disk = %(disk)d
 +MaxRuntime = 10800
 max_retries = 2
+priority = 10
 output = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
