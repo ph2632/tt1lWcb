@@ -1505,7 +1505,8 @@ def parse(year, doc):
     ap.add_argument("-size", type=float, metavar="GB", default=0.2,
                     help="-join: smallest size of a joined file (default: %(default)s, which gives 0.2 to 0.4, or one file for a smaller sample)")
     ap.add_argument("-close", action="store_true", help="with -status and -sample: end these MC samples without their last CRAB jobs, which are "
-                    "stopped (cannot be undone); they are listed with their real number of events in A1_closed_<year>.txt. Not for data")
+                    "stopped (cannot be undone); with -join and -sample: join these MC samples from batch without the files that cannot be made. "
+                    "At most 2%% of the events; they are listed with their real number of events in A1_closed_<year>.txt. Not for data")
     ap.add_argument("-watch", type=float, default=0, metavar="S",
                     help="-status: stay open and refresh every S seconds, for example 60; Ctrl-C closes it (default: print once)")
     ap.add_argument("-sample", nargs="+", metavar="NAME",
@@ -1542,8 +1543,9 @@ def parse(year, doc):
     args = ap.parse_args()
     args.year = year = year or args.year
     args.proxy, args.workdir = os.path.abspath(args.proxy), os.path.abspath(args.workdir)
-    if (args.resubmit or args.close) and not (args.status and args.sample and year):   # the same sample may be open for several periods
-        ap.error("-resubmit and -close need -status, -year and -sample, for example  -year 2017 -status -resubmit -sample TTToHadronic")
+    if (args.resubmit or args.close) and not ((args.status or args.join and args.close) and args.sample and year):   # the same sample may be open for several periods
+        ap.error("-resubmit and -close need -status (or, to close a batch sample, -join), -year and -sample, for example  "
+                 "-year 2017 -status -resubmit -sample TTToHadronic")
     if args.resubmit and args.close:
         ap.error("-resubmit or -close, not both")
     if args.status:   # it shows the batch runs of all periods
