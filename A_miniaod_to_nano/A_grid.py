@@ -29,6 +29,7 @@ REFRESH = 300           # s; with -watch, CRAB is not asked more often
 # -status sends jobs that failed for good, or hang, to batch if there are at most so many in a sample
 MAX_BATCH = 50
 HANG = 4 * 3600         # s that the last jobs of a sample may wait or run; normal are 1 to 2 h
+LONG = 600              # minutes that a job may run at least; at Pisa and Wisconsin some need over 5 h (28 Dec 2026)
 AVOID = ["T3_UK_ScotGrid_GLA"]   # could not open its input files, 28 Dec 2026
 NOT_NEEDED = ["ttHToTauTau_M125"]   # failed jobs are not repeated (contained in ttHToNonbb)
 CLOSE_LOSS = 0.02       # -close: a sample may lose at most this part of its events
@@ -240,7 +241,7 @@ def plan(sample, args):
     task = {"sample": sample["name"], "events": events, "lfn": "", "output": sample["name"]}
     return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole,
             "per_job": per_job, "jobs": -(-events // per_job), "hours": (events * seconds + -(-events // per_job) * START_UP) / 3600,
-            "minutes": int(min(1250, max(300, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
+            "minutes": int(min(1250, max(LONG, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
 
 def in_cmssw(args, lines, folder, ask=False):
@@ -440,16 +441,24 @@ def batch_states(workdir, p, book):
     result, logs = {}, {}
     for job, (cluster, number) in book["batch"].items():
         if cluster not in logs:
-            size = 1 + max(n for c, n in book["batch"].values() if c == cluster)
-            logs[cluster] = core.job_states(os.path.join(workdir, "rescue_" + p["name"], cluster + ".log"), size)
+            log, known = os.path.join(workdir, "rescue_" + p["name"], cluster + ".log"), [n for c, n in book["batch"].values() if c == cluster]
+            if os.path.exists(log):   # it may also hold jobs that were sent a second time and are now in another cluster
+                with open(log, errors="replace") as f:
+                    known += [int(n) for n in re.findall(r"^\d{3} \(\d+\.(\d+)\.", f.read(), re.M)]
+            logs[cluster] = core.job_states(log, 1 + max(known))
         result[job] = logs[cluster][number]["state"]
     return result
 
 
+def failed_on_batch(workdir, p, book):
+    """Jobs that failed on batch too, for example because an input file did not open: they get one more chance"""
+    return [job for job, x in batch_states(workdir, p, book).items() if x == "FAILED" and job not in book.get("tried", [])]
+
+
 def crab_resubmit(p, jobs, avoid, workdir, args):
     """crab resubmit for these jobs; True if the server accepted."""
-    text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s' --jobids %s%s" % (
-        CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy, ",".join(jobs),
+    text = in_cmssw(args, ["%s resubmit -d '%s' --proxy '%s' --jobids %s --maxjobruntime %d%s" % (
+        CRAB, os.path.join(p["area"], "crab_" + p["request"]), args.proxy, ",".join(jobs), max(LONG, p["minutes"]),
         " --siteblacklist " + ",".join(avoid) if avoid else "")], workdir)
     with open(os.path.join(workdir, "submit.log"), "a") as f:
         f.write(text)
@@ -495,7 +504,7 @@ def to_batch(p, jobs, info, workdir, args):
     os.chmod(os.path.join(folder, "rescue.sh"), 0o755)
     with open(os.path.join(folder, "rescue.sub"), "w") as f:
         f.write(RESCUE_SUB % {"folder": folder, "archive": core.on_eos(archive), "output": p["name"] + ".root", "proxy": args.proxy,
-                              "minutes": p["minutes"], "seconds": 2 * 60 * p["minutes"] + 3600, "queue": "\n".join(queue)})
+                              "minutes": max(LONG, p["minutes"]), "seconds": 2 * 60 * max(LONG, p["minutes"]) + 3600, "queue": "\n".join(queue)})
     done = subprocess.run(["condor_submit", "rescue.sub"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     with open(os.path.join(workdir, "submit.log"), "a") as f:
         f.write(done.stdout)
@@ -516,6 +525,7 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
     total, done = sum(jobs.values()), jobs.get("finished", 0)
     book = rescue_book(workdir, p)
     lost = jobs.get("failed", 0) + (jobs.get("killed", 0) if book["killed"] else 0) - len(book["batch"])
+    lost += len(failed_on_batch(workdir, p, book))
     left = total - done - jobs.get("failed", 0) - jobs.get("killed", 0)
     tail = 0 < left <= min(MAX_BATCH, max(2, total // 20)) and not book["killed"] and not lost
     if lost <= 0 and not tail:
@@ -531,6 +541,9 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
         return ["%s: another -status is working on it" % p["name"]]
     try:
         book, project = rescue_book(workdir, p), os.path.join(p["area"], "crab_" + p["request"])
+        for job in failed_on_batch(workdir, p, book):
+            del book["batch"][job]
+            book.setdefault("tried", []).append(job)
         text = in_cmssw(args, ["%s status -d '%s' --proxy '%s' --json" % (CRAB, project, args.proxy)], workdir)
         try:
             details = json.loads(next(x for x in text.splitlines() if x.startswith("{")))
@@ -572,11 +585,11 @@ def rescue(p, info, workdir, args, jobs, may_stop=False):
             else:
                 lines.append("%s: %d failed jobs could not be sent to batch, see submit.log" % (p["name"], len(lost)))
         elif tail:
-            rest = [x for x in details.values() if x["State"] not in ("finished", "failed", "killed")]
+            rest = [(j, x) for j, x in details.items() if x["State"] not in ("finished", "failed", "killed")]
             # over the time since the last start or submission; a slow job may run for the time that it asked for
             over = [time.time() - max([t for t in x.get("StartTimes" if x["State"] in ("running", "transferring") else "SubmitTimes") or []
-                                       if t > 0] or [time.time()]) - (max(HANG, 60 * p["minutes"]) if x["State"] == "running" else HANG)
-                    for x in rest]
+                                       if t > 0] or [time.time()]) - (max(HANG, 60 * (max(LONG, p["minutes"]) if j in book["again"] else p["minutes"])) if x["State"] == "running" else HANG)
+                    for j, x in rest]
             if rest and min(over) > 0 and not may_stop:
                 return ["%s: the last %d jobs hang (over %d h). To stop CRAB for this sample and send them to batch: "
                         "-year %s -status -resubmit -sample %s" % (p["name"], len(rest), HANG // 3600, info["year"], p["name"])]
