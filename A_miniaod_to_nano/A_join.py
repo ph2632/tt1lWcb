@@ -16,12 +16,11 @@ import time
 
 import A_core as core
 
-# Run 2 only: A_core.py refuses -join for Run 3 until it is tested there
 SETUP = """source /cvmfs/cms.cern.ch/cmsset_default.sh
 export SCRAM_ARCH=%s
 cd /cvmfs/cms.cern.ch/%s/cms/cmssw/%s/src
 eval "$(scramv1 runtime -sh)"
-""" % (core.ARCH, core.ARCH, core.RELEASE)
+"""
 
 WORKER = r"""#!/bin/bash
 # usage: join.sh <joined file> <list of files> <A_join_files.py>
@@ -54,6 +53,12 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue target, list from jobs.txt
 """
+
+
+def environment(year):
+    """The lines that set up the release of this period, without our own code"""
+    soft = core.software(year)
+    return SETUP % (soft.arch, soft.arch, soft.release)
 
 
 def book(args, year):
@@ -188,7 +193,8 @@ def run(samples, year, args):
     with open(os.path.join(folder, "jobs.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
     with open(os.path.join(folder, "join.sh"), "w") as f:
-        f.write(WORKER.replace("@CONTAINER@", core.CONTAINER).replace("@SETUP@", SETUP.strip()))
+        worker = WORKER.replace("python ", "python3 ") if core.is_run3(year) else WORKER
+        f.write(worker.replace("@CONTAINER@", core.software(year).container).replace("@SETUP@", environment(year).strip()))
     os.chmod(os.path.join(folder, "join.sh"), 0o755)
     code = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A_join_files.py")
     shutil.copy(code, folder)
@@ -211,14 +217,14 @@ def run(samples, year, args):
     core.table([("Submitted", "%d jobs, cluster %s. When they have ended, -status checks and exchanges the files" % (jobs, found.group(1)))])
 
 
-def count(files, folder):
+def count(files, folder, year):
     """(files, events kept, events read) from the files themselves"""
     script, names = os.path.join(folder, "count.sh"), os.path.join(folder, "count.txt")
     with open(names, "w") as f:
         f.write("\n".join(core.on_eos(x) for x in files) + "\n")
     with open(script, "w") as f:
-        f.write("#!/bin/bash\n%spython '%s' count '%s'\n" % (SETUP, os.path.join(folder, "A_join_files.py"), names))
-    p = subprocess.run([core.CONTAINER, "--command-to-run", "/bin/bash", script], stdout=subprocess.PIPE,
+        f.write("#!/bin/bash\n%s%s '%s' count '%s'\n" % (environment(year), "python3" if core.is_run3(year) else "python", os.path.join(folder, "A_join_files.py"), names))
+    p = subprocess.run([core.software(year).container, "--command-to-run", "/bin/bash", script], stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True)
     found = re.search(r"COUNTED (\d+) files, (\d+) events kept, (\d+) events read", p.stdout)
     return tuple(int(x) for x in found.groups()) if found else None
@@ -229,7 +235,7 @@ def exchange(x, info, folder, args):
     the next call goes on from there. Returns what was done, or what is wrong."""
     new = [os.path.join(x["outdir"], t) for t in x["targets"]]
     made = [os.path.join(x["tmp"], t) for t in x["targets"]]
-    found = count([b if os.path.exists(b) else a for a, b in zip(new, made)], folder)
+    found = count([b if os.path.exists(b) else a for a, b in zip(new, made)], folder, info["year"])
     if not found or found[0] != len(new) or found[2] != x["whole"]:
         return "%s: NOT exchanged, joined files have %s of %d events" % (x["name"], found[2] if found else "unknown", x["whole"])
     away = os.path.join(x["tmp"], "small")

@@ -101,6 +101,7 @@ YEARS = {
                      mc="106X_upgrade2018_realistic_v16_L1v1", data="106X_dataRun2_v35"),
 }
 YEARS.update(run3.YEARS)
+KEPT.update(run3.KEPT)
 Software = collections.namedtuple("Software", "release arch container area")
 
 
@@ -718,7 +719,7 @@ def nano_gb(tasks, args):
     files = len({t.get("final", t.get("output", t["lfn"])) for t in tasks})
     if args.skim != "stepB":
         return (per_event * sum(t["events"] for t in tasks) + per_file * files) / 1e6
-    return (SKIMMED * sum(t["events"] * kept_fraction(t["sample"]) for t in tasks) + 100 * files) / 1e6
+    return ((run3.SKIMMED if is_run3(getattr(args, "year", None)) else SKIMMED) * sum(t["events"] * kept_fraction(t["sample"]) for t in tasks) + 100 * files) / 1e6
 
 
 def event_cost(sample, args):
@@ -1073,6 +1074,9 @@ def submit_batch(tasks, cfg, worker, args, workdir, steps, together):
     if not workdir.startswith("/afs/"):
         sys.exit("\nHTCondor at CERN needs its submit directory on AFS: use -workdir /afs/...")
     sandbox, new = pack_release(args, workdir)
+    extra = ""
+    if is_run3(args.year):   # the last layer of GloParT v3 goes with each job; from AFS, because the scheduler does not read EOS
+        extra = ", " + shutil.copy(run3.LAYER, workdir)
     os.makedirs(os.path.join(workdir, "log"), exist_ok=True)
     with open(os.path.join(workdir, "tasks.txt"), "w") as f:
         for t in tasks:
@@ -1108,7 +1112,7 @@ error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
 queue minifile, firstevent, nevents, nanofile, mergedfile, mergedevents from tasks.txt
 """ % (worker, os.path.basename(cfg), args.threads, on_eos(sandbox), max(200, max(t["events"] for t in tasks) // 50),
-            start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, " A1_REDO=1" if args.redo else "", cfg, args.proxy,
+            start_delay(len(tasks), together, len({t["site"] for t in tasks})), together, " A1_REDO=1" if args.redo else "", cfg + extra, args.proxy,
             args.threads, MEMORY * args.threads,
             " && ".join(['(Machine != "%s")' % x for x in SLOW_NODES] + [
                 '(isUndefined(MY.LastRemoteHost) || TARGET.Machine != split(MY.LastRemoteHost, "@")[1])']), args.hours * 3600,
@@ -1842,10 +1846,12 @@ def main(year=None, doc=None):
     if is_run3(year):
         with open(os.path.join(scripts, "A_run3.py")) as f:
             variables = f.read()
-        trim, code = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, run3.LAYER), WORKER.replace("python ", "python3 ")
+        layer = run3.LAYER if args.where == "local" else '$(dirname "$CFG")/%s' % os.path.basename(run3.LAYER)
+        trim, code = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, layer), WORKER.replace("python ", "python3 ")
+        code = code.replace("cd @RELEASE@/src", "cd %s/src" % os.path.basename(args.cmssw))   # the folder in the package
     final_skim = ""
     if args.skim == "stepB":   # written by the worker next to pieces.py, which then uses it
-        for target, name in (("skim_core.py", "skim_core.py"), ("needed.txt", "B1_branches_%s.txt" % year)):
+        for target, name in (("skim_core.py", run3.SKIM if is_run3(year) else "skim_core.py"), ("needed.txt", "B1_branches_%s.txt" % year)):
             if not os.path.exists(os.path.join(scripts, name)):
                 sys.exit("\n-skim stepB needs %s next to the scripts" % name)
             with open(os.path.join(scripts, name)) as f:

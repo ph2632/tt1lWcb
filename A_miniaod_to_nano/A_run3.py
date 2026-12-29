@@ -53,6 +53,17 @@ KEEP_HLT = """IsoMu24 IsoMu24_eta2p1 IsoMu27 Mu50 HighPtTkMu100 CascadeMu100 Ele
  PFHT500_PFMET100_PFMHT100_IDTight PFHT700_PFMET85_PFMHT85_IDTight PFHT800_PFMET75_PFMHT75_IDTight
  PFJet450 PFJet500 AK8PFJet400 AK8PFJet450 AK8PFJet500 AK8PFJet550 AK8PFJet400_SoftDropMass30 AK8PFJet425_SoftDropMass30
  AK8PFJet230_SoftDropMass40_PNetBB0p06 AK8PFJet250_SoftDropMass40_PNetBB0p06 Photon175 Photon200""".split()
+# ---- -where batch and grid, and the cuts of step B (A_run3_skim.py)
+SKIM = "A_run3_skim.py"        # written as skim_core.py in the jobs
+MEMORY_GRID = 3000             # MB; cmsRun peaked at 2.3 GB
+# percentage of the events in the final file, by the start of the sample name: estimated from the similar samples of 2017
+KEPT = {name: float(x) / 100 for name, x in (line.split() for line in """
+TTtoLNuCB 12.1;TTtoLNu2Q 9.6;TTto2L2Nu 14.1;TTto4Q 0.04;TTBBtoLNu2Q 13.6;TBbarto2Q 0.02;TbarBto2Q 0.02;TBbartoL 2.9;TbarBtoL 2.9
+TbarBQtoLNu 1.1;TBbarQtoLNu 1.1;TbarBQto2Q 0.02;TBbarQto2Q 0.02;TbarWplustoLNu2Q 8.3;TWminustoLNu2Q 8.3;TbarWplusto2L2Nu 8.3
+TWminusto2L2Nu 8.3;TbarWplusto4Q 0.04;TWminusto4Q 0.04;TTLNu 26.9;TTW-WtoQQ 12.6;TTLL 19.5;TTNuNu 10;TTZ-ZtoQQ 12.1;TTH 16.4
+WtoLNu-2Jets 5;DYto2L-2Jets 5;DYto2L-4Jets 0.1;Wto2Q 0.03;Zto2Q 0.04;QCD-4Jets 0.04;WWtoLNu2Q 3.0;WZto2L2Q 4.7
+Muon0 0.6;Muon1 0.6;EGamma0 1.0;EGamma1 1.0""".strip().replace(";", "\n").splitlines())}
+SKIMMED = 4.4                  # kB per event in the final file
 NHID, NRAW, BITS = 256, 374, 12                # hidden features, raw scores, bits of the mantissa that are kept
 
 DRIVER = """cmsDriver.py --scenario pp --era %s --customise Configuration/DataProcessing/Utils.addMonitoring --step NANO \\
@@ -123,6 +134,8 @@ def check(args):
     """Stop, before anything is written, if something that Run 3 needs is missing or not ready."""
     if args.part_scores != "all":
         sys.exit("\n-part_scores selected is only for Run 2: Run 3 always stores the 374 scores of GloParT v3")
+    if args.store == "ihep":
+        sys.exit("\n-store ihep is not tested for Run 3")
     if not os.path.exists(LAYER):
         sys.exit("\nMissing: %s, the last layer of GloParT v3" % LAYER)
     if not os.path.isdir(os.path.join(args.cmssw, "src")):
@@ -133,10 +146,6 @@ def not_ready(year, args):
     """Text if this cannot be done for a period of Run 3 yet, else None"""
     if year in NOT_PREPARED:
         return "%s is not prepared yet; of Run 3 only 2024 is" % year
-    if args.join:
-        return "-join is not tested yet for Run 3"
-    if args.where != "local":
-        return "-where %s is not tested yet for Run 3; it works here, for example with  -events 1000" % args.where
 
 
 # ---- in the job, after cmsRun -------------------------------------------------------------------------------------

@@ -244,14 +244,17 @@ def plan(sample, args):
             "minutes": int(min(1250, max(LONG, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
 
-def in_cmssw(args, lines, folder, ask=False):
+def in_cmssw(args, lines, folder, ask=False, year=None):
     """Run shell lines in the CMSSW environment of the container. Returns their output or, with ask (the user
-    can type an answer in the terminal), the exit code."""
-    soft = core.software(None if args.status else args.year)
+    can type an answer in the terminal), the exit code. year: take the release of this period, also for -status."""
+    soft, cmssw = core.software(None if args.status else args.year), args.cmssw
+    if args.status and core.is_run3(year):
+        soft = core.software(year)
+        cmssw = os.path.join(os.path.dirname(args.cmssw), soft.area)
     number, script = tempfile.mkstemp(prefix="crab_commands_", suffix=".sh", dir=folder)   # two -status can run at the same time
     with os.fdopen(number, "w") as f:
         f.write("#!/bin/bash\nsource /cvmfs/cms.cern.ch/cmsset_default.sh\nset -e\nexport SCRAM_ARCH=%s\ncd '%s/src'\n"
-                "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (soft.arch, args.cmssw, folder, "\n".join(lines)))
+                "eval \"$(scramv1 runtime -sh)\"\n[ -n \"$CMSSW_BASE\" ]   # without it crab ends with code 0\ncd '%s'\n%s\n" % (soft.arch, cmssw, folder, "\n".join(lines)))
     command = [soft.container, "--command-to-run", "/bin/bash", script]
     try:
         if ask:
@@ -280,9 +283,14 @@ def write_files(samples, plans, is_data, year, args, workdir):
     here = os.path.dirname(os.path.abspath(__file__))
     common = os.path.join(workdir, "files")
     os.makedirs(common)
-    copies = {"A_variables.py": "A_variables.py", "A_skim.py": "A_skim.py"}
+    new, job = core.is_run3(year), JOB
+    copies, trim = {"A_variables.py": "A_variables.py", "A_skim.py": "A_skim.py"}, "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else ""
+    if new:   # python 3; A_run3.py takes the place of A_variables.py
+        layer = os.path.basename(core.run3.LAYER)
+        copies.update({"A_variables.py": "A_run3.py", layer: layer})
+        trim, job = "%s %s %s %s" % (year, "data" if is_data else "mc", args.variables, layer), JOB.replace("python ", "python3 ")
     if args.skim == "stepB":
-        copies.update({"skim_core.py": "skim_core.py", "needed.txt": "B1_branches_%s.txt" % year})
+        copies.update({"skim_core.py": core.run3.SKIM if new else "skim_core.py", "needed.txt": "B1_branches_%s.txt" % year})
     for target, name in copies.items():
         if not os.path.exists(os.path.join(here, name)):
             sys.exit("\nMissing next to the scripts: %s" % name)
@@ -308,7 +316,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
             f.write((text.replace(skim, named + skim) if skim else text) +
                     "\nprocess.MessageLogger.cerr.FwkReport.reportEvery = 1000\n")
         with open(script, "w") as f:
-            f.write(JOB.replace("@TRIM@", "%s %s" % (year[:4], "data" if is_data else "mc") if args.variables == "slim" else "")
+            f.write(job.replace("@TRIM@", trim)
                     .replace("@PRIMARY@", p["primary"]).replace("@YEAR@", year).replace("@OUTPUT@", p["name"] + ".root"))
         os.chmod(script, 0o755)
         p["request"] = "%s_%s_%s" % (year, p["name"][:70], stamp)
@@ -319,7 +327,7 @@ def write_files(samples, plans, is_data, year, args, workdir):
         p["area"] = os.path.join(workdir, "crab")
         p["output"] = "%s/%s/%s" % (lfn, p["primary"], stamp)
         with open(p["config"], "w") as f:
-            f.write(CONFIG % dict(p, pset=pset, script=script, files=files, output=p["name"] + ".root", memory=MEMORY,
+            f.write(CONFIG % dict(p, pset=pset, script=script, files=files, output=p["name"] + ".root", memory=core.run3.MEMORY_GRID if new else MEMORY,
                                   limit=limit, lfn=lfn, tag=stamp, site=SITES[args.store], avoid=AVOID))
 
 
@@ -615,7 +623,8 @@ def count_files(p, info, workdir, args, option=""):
     script = os.path.join(workdir, "count.py")
     with open(script, "w") as f:
         f.write(COUNT.lstrip())
-    text = in_cmssw(args, ["python %s '%s' '%s' %s" % (script, on_disk(p, info), p["name"], option)], workdir)
+    text = in_cmssw(args, ["%s %s '%s' '%s' %s" % (
+        "python3" if core.is_run3(info["year"]) else "python", script, on_disk(p, info), p["name"], option)], workdir, year=info["year"])
     found = re.search(r"COUNTED (\d+) files, (\d+) bad, (\d+) events", text)
     return [int(x) for x in found.groups()] if found else (0, 0, 0)
 
