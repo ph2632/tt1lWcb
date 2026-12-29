@@ -33,7 +33,7 @@ CONTAINER = "/cvmfs/cms.cern.ch/common/cmssw-el7"
 REDIRECTOR = "root://cms-xrd-global.cern.ch/"
 # The two EOS areas of a user, 1 TB each: (server, folder). All Nano goes to cms (Antonis, 27 Dec 2026), the trees of step B to cern.
 AREAS = {"cern": ("root://eosuser.cern.ch", "/eos/user/{0[0]}/{0}"), "cms": ("root://eoscms.cern.ch", "/eos/cms/store/user/{0}")}
-NANO_FOLDER = {"2017": "tt1lWcb_Nano"}   # the folder of the Nano files in these areas: tt1lWcb/Nano, and until it is renamed another one for 2017
+NANO_FOLDER = {}   # {year: folder} for a year whose Nano files are not in tt1lWcb/Nano of these areas
 # -store ihep: the Nano files go to T2_CN_Beijing, in this folder instead of <outbase>
 IHEP = "root://cceos.ihep.ac.cn:1094//eos/ihep/cms/store/user/%s/Antonis_tt1lWcb"
 LXPLUS_EVENTS = 2000   # interactive runs with more events get a warning, see lxplus_warning()
@@ -1534,7 +1534,7 @@ def parse(year, doc):
     ap.add_argument("-threads", type=int, default=1)
     ap.add_argument("-hours", type=int, help="batch: maximum run time per job (default: from its events)")
     ap.add_argument("-force", action="store_true", help="run also with more than %d events here, or with too little space on EOS" % LOCAL_LIMIT)
-    ap.add_argument("-outbase", help="another folder for the Nano files (default: tt1lWcb/Nano in the area of -store; 2017 still in tt1lWcb_Nano)")
+    ap.add_argument("-outbase", help="another folder for the Nano files (default: tt1lWcb/Nano in the area of -store)")
     ap.add_argument("-workdir", default=os.path.join(here, "A1_jobs"), help="configurations and logs")
     ap.add_argument("-cmssw", default="%s/cmssw_areas/%s" % (eos, RELEASE), help="built release")
     ap.add_argument("-proxy", default=os.path.expanduser("~/private/x509up_cms"))
