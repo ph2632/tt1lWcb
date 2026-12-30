@@ -187,6 +187,7 @@ xrdfs "$SERVER" mv "$FILE.part" "$FILE" && echo "written: $3"
 
 RESCUE_SUB = """universe = vanilla
 executable = %(folder)s/rescue.sh
+priority = 10
 arguments = $(job) %(archive)s $(target) %(output)s %(minutes)d
 transfer_output_files = ""
 should_transfer_files = YES

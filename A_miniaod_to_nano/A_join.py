@@ -46,8 +46,9 @@ should_transfer_files = YES
 MY.SendCredential = True
 request_memory = 2500
 request_disk = %(disk)d
-+MaxRuntime = 10800
++MaxRuntime = 43200
 max_retries = 2
+priority = 10
 output = log/$(ClusterId).$(ProcId).out
 error = log/$(ClusterId).$(ProcId).err
 log = log/$(ClusterId).log
@@ -74,12 +75,25 @@ def joined(args, year):
 
 
 def closed(year):
-    """{sample: events} of the CRAB samples that -status -close ended without their last jobs: they have fewer events than DAS"""
+    """{sample: events} of the MC samples ended without their last jobs, by -status -close (CRAB) or -join -close (batch): fewer than in DAS"""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % year)
     if not os.path.exists(path):
         return {}
     with open(path) as f:
         return {line.split()[0]: int(line.split()[1]) for line in f if line.strip() and not line.startswith("#")}
+
+
+def close_batch(x, have, year):
+    """-join -close: the line of A1_closed_<year>.txt for an MC sample from batch whose missing files cannot be made. The sums of
+    weights are those of the files, so the normalisation follows by itself."""
+    path, others = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % year), []
+    if os.path.exists(path):   # one line per sample
+        with open(path) as f:
+            others = [line for line in f if line.split()[:1] != [x["name"]]]
+    with open(path, "w") as f:
+        f.writelines(others)
+        f.write("%s %d %d %d %d %s\n" % (x["name"], sum(y["events"] for y in have), sum(y["events"] for y in x["every"]),
+                                         len(have), len(x["every"]), time.strftime("%Y-%m-%d_%H:%M")))
 
 
 def small_files(sample):
@@ -149,8 +163,17 @@ def run(samples, year, args):
     for x in samples:
         batch, crab = small_files(x)
         files, whole, why = batch or crab, sum(f["events"] for f in x["every"]), ""
-        if crab and not args.tag:
+        if (crab or batch) and not args.tag:
             whole = closed(year).get(x["name"], whole)
+        have = []   # -close: the MiniAOD files whose Nano file is there
+        if args.close and batch and not crab and len(batch) < len(x["every"]):
+            there = set(map(os.path.basename, batch))
+            have = [y for y in x["every"] if "%s_%s.root" % (x["name"], x["ids"][y["name"]]) in there]
+            read, every = sum(y["events"] for y in have), sum(y["events"] for y in x["every"])
+            if args.data or args.tag or len(have) != len(batch) or read < (1 - A_grid.CLOSE_LOSS) * every:
+                have = []
+            else:
+                whole = read
         if x["name"] in joined(args, year):
             why = "joined already"
         elif x["name"] in busy:
@@ -159,15 +182,18 @@ def run(samples, year, args):
             why = "still being made"
         elif batch and crab:
             why = "LEFT OUT: files of batch and of CRAB"
-        elif not files or batch and len(batch) != len(x["every"]):
+        elif not files or batch and len(batch) != len(x["every"]) and not have:
             why = "not complete: %d of %d files" % (len(files), len(x["every"]))
         elif not all(map(os.path.getsize, files)):   # what a failed copy leaves
             why = "not complete: %d of %d files are empty" % (sum(not os.path.getsize(f) for f in files), len(files))
         if why:
             rows.append("%-44s %s" % (x["name"], why))
             continue
+        if have and args.submit:
+            close_batch(x, have, year)
         parts = groups(files, args.size)
-        rows.append("%-44s %5d files, %6.2f GB  ->  %d" % (x["name"], len(files), sum(map(os.path.getsize, files)) / 1e9, len(parts)))
+        rows.append("%-44s %5d files, %6.2f GB  ->  %d%s" % (x["name"], len(files), sum(map(os.path.getsize, files)) / 1e9, len(parts),
+                    "   without %d files, %.2f%% of the events" % (len(x["every"]) - len(have), 100 - 100.0 * read / every) if have else ""))
         plan.append({"name": x["name"], "dataset": x["dataset"], "outdir": x["outdir"], "whole": whole, "parts": parts,
                      "targets": ["%s_joined_%d_of_%d.root" % (x["name"], n, len(parts)) for n in range(1, len(parts) + 1)]})
     core.table([("Samples", rows)])
