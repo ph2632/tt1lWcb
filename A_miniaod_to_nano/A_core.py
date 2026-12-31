@@ -599,12 +599,27 @@ def read_samples(path):
     """Samples to produce: one per line, primary dataset name or full DAS name. The text after # is
     a comment, so a line that starts with # is skipped."""
     with open(path) as f:
-        names = [line.split("#")[0].strip() for line in f]
+        names = [re.sub(r"\s+[\d.]+\s*%$", "", line.split("#")[0].strip()) for line in f]   # the part is read by part_of
     names = [n for n in names if n]
     twice = [n for n, k in collections.Counter(names).items() if k > 1]
     if twice or not names:
         sys.exit("\n%s: %s" % (path, "listed twice: " + ", ".join(twice) if twice else "all samples are commented out"))
     return names
+
+
+def part_of(dataset, listed):
+    """Part of the MC sample that is produced: 0.2 for a line  /.../.../MINIAODSIM  20%  in the list of samples, else 1.0. The sums of
+    weights are those of the events used, so the normalisation follows by itself."""
+    if not os.path.exists(listed):
+        return 1.0
+    with open(listed) as f:
+        found = re.search(r"^[#\s]*%s[ \t]+([\d.]+)[ \t]*%%" % re.escape(dataset), f.read(), re.M)
+    if not found:
+        return 1.0
+    part = float(found.group(1)) / 100
+    if not 0 < part <= 1 or dataset.endswith("/MINIAOD"):
+        sys.exit("\n%s: %s%% is not possible for %s (data: only whole datasets)" % (listed, found.group(1), dataset))
+    return part
 
 
 def period(processed, is_data):
@@ -673,9 +688,13 @@ def look_up(text, year, args):
     if is_data:
         name += "_" + run_name(processed)
     extension = re.search(r"_ext\d+", processed)   # more events of the same process
+    whole, part = every, part_of(dataset, args.samples)
+    if part < 1:   # whole files on batch; CRAB takes the same number of events, to the end of a lumi section
+        every = [f for f, _ in events_used(whole, math.ceil(part * sum(f["events"] for f in whole)))]
+        files = [f for f in files if f in every]
     return {"dataset": dataset, "is_data": is_data, "primary": primary, "campaign": campaign, "conditions": conditions,
             "name": name + (extension.group(0) if extension else ""), "every": every, "files": files,
-            "ids": file_ids(every), "sites": list_sites(dataset),
+            "part": part, "das_events": sum(f["events"] for f in whole), "ids": file_ids(whole), "sites": list_sites(dataset),
             "outdir": os.path.join(IHEP % getpass.getuser() if args.store == "ihep" else args.outbase,
                                    "test/" + args.tag if args.tag else "", year, "Data" if is_data else "MC")}
 

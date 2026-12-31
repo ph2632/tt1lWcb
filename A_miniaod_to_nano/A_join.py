@@ -92,8 +92,17 @@ def close_batch(x, have, year):
             others = [line for line in f if line.split()[:1] != [x["name"]]]
     with open(path, "w") as f:
         f.writelines(others)
-        f.write("%s %d %d %d %d %s\n" % (x["name"], sum(y["events"] for y in have), sum(y["events"] for y in x["every"]),
+        f.write("%s %d %d %d %d %s\n" % (x["name"], sum(y["events"] for y in have), x["das_events"],
                                          len(have), len(x["every"]), time.strftime("%Y-%m-%d_%H:%M")))
+
+
+def parts_made(args, year):
+    """{sample: events} of the tests of a part of a sample on CRAB (their runs are not in A1_closed_<year>.txt)"""
+    made = {}
+    for path in sorted(glob.glob(os.path.join(args.workdir, "%s_grid_*" % year, "grid.json"))):
+        with open(path) as f:
+            made.update({p["name"]: p["complete"] for p in json.load(f)["plans"] if p.get("complete") and "/test/%s/" % args.tag in p["output"] + "/"})
+    return made
 
 
 def small_files(sample):
@@ -116,6 +125,12 @@ def samples_made(args, year):
     if not names:
         sys.exit("\nNo small Nano files in %s: nothing to join" % outdir)
     return names
+
+
+def joined_folder(outdir, args, year):
+    """Where the joined files go: beside the small ones, but for 2024 (JOINED_IN) in the other EOS area, which has more space"""
+    other = core.run3.JOINED_IN.get(year)
+    return outdir.replace(args.outbase, core.area(other, year)) if other and args.outbase == core.area("cms", year) else outdir
 
 
 def groups(files, size):
@@ -163,7 +178,9 @@ def run(samples, year, args):
     for x in samples:
         batch, crab = small_files(x)
         files, whole, why = batch or crab, sum(f["events"] for f in x["every"]), ""
-        if (crab or batch) and not args.tag:
+        if crab and x["part"] < 1 and args.tag:   # the last lumi section is taken whole: the number is that of -status
+            whole = parts_made(args, year).get(x["name"], whole)
+        elif (crab or batch) and not args.tag:
             whole = closed(year).get(x["name"], whole)
         have = []   # -close: the MiniAOD files whose Nano file is there
         if args.close and batch and not crab and len(batch) < len(x["every"]):
@@ -189,12 +206,12 @@ def run(samples, year, args):
         if why:
             rows.append("%-44s %s" % (x["name"], why))
             continue
-        if have and args.submit:
-            close_batch(x, have, year)
+        if (have or batch and x["part"] < 1 and not args.tag) and args.submit:
+            close_batch(x, have or x["every"], year)
         parts = groups(files, args.size)
         rows.append("%-44s %5d files, %6.2f GB  ->  %d%s" % (x["name"], len(files), sum(map(os.path.getsize, files)) / 1e9, len(parts),
                     "   without %d files, %.2f%% of the events" % (len(x["every"]) - len(have), 100 - 100.0 * read / every) if have else ""))
-        plan.append({"name": x["name"], "dataset": x["dataset"], "outdir": x["outdir"], "whole": whole, "parts": parts,
+        plan.append({"name": x["name"], "dataset": x["dataset"], "outdir": x["outdir"], "joined": joined_folder(x["outdir"], args, year), "whole": whole, "parts": parts,
                      "targets": ["%s_joined_%d_of_%d.root" % (x["name"], n, len(parts)) for n in range(1, len(parts) + 1)]})
     core.table([("Samples", rows)])
     if not plan:
@@ -208,13 +225,15 @@ def run(samples, year, args):
     lines, biggest = [], 0
     for x in plan:
         x["tmp"] = os.path.join(args.outbase, "test/" + args.tag if args.tag else "", year, "tmp", "join", x["name"])
-        os.makedirs(x["tmp"], exist_ok=True)
+        x["made"] = joined_folder(x["tmp"], args, year)   # the same area as the joined files, for the exchange
+        for path in (x["tmp"], x["made"], x["joined"]):
+            os.makedirs(path, exist_ok=True)
         x["jobs"] = list(range(len(lines), len(lines) + len(x["parts"])))
         for target, part in zip(x["targets"], x["parts"]):
             name = os.path.join(folder, target[:-len(".root")] + ".txt")
             with open(name, "w") as f:
                 f.write("\n".join(core.on_eos(y) for y in part) + "\n")
-            lines.append("%s %s" % (core.on_eos(os.path.join(x["tmp"], target)), name))
+            lines.append("%s %s" % (core.on_eos(os.path.join(x["made"], target)), name))
             biggest = max(biggest, sum(map(os.path.getsize, part)))
     with open(os.path.join(folder, "jobs.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -259,8 +278,8 @@ def count(files, folder, year):
 def exchange(x, info, folder, args):
     """Check the joined files of one sample and put them in the place of the small ones. If this is stopped at any point,
     the next call goes on from there. Returns what was done, or what is wrong."""
-    new = [os.path.join(x["outdir"], t) for t in x["targets"]]
-    made = [os.path.join(x["tmp"], t) for t in x["targets"]]
+    new = [os.path.join(x.get("joined", x["outdir"]), t) for t in x["targets"]]
+    made = [os.path.join(x.get("made", x["tmp"]), t) for t in x["targets"]]
     found = count([b if os.path.exists(b) else a for a, b in zip(new, made)], folder, info["year"])
     if not found or found[0] != len(new) or found[2] != x["whole"]:
         return "%s: NOT exchanged, joined files have %s of %d events" % (x["name"], found[2] if found else "unknown", x["whole"])
@@ -288,6 +307,8 @@ def exchange(x, info, folder, args):
         while len(path) > len(x["outdir"]) and os.path.isdir(path) and not os.listdir(path):
             os.rmdir(path)
             path = os.path.dirname(path)
+    if x.get("made", x["tmp"]) != x["tmp"]:
+        shutil.rmtree(x["made"])
     shutil.rmtree(x["tmp"])
     return "%s: %d files joined into %d, all %d events there" % (x["name"], len(small), len(new), found[2])
 

@@ -20,8 +20,9 @@ LAYER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "glopart_v03_la
 # Conditions and era of the central NanoAODv15 (TOP-RunIII2024Summer24NanoAODv15-00001)
 YEARS = {"2024": dict(campaign="RunIII2024Summer24MiniAODv6", era="Run3_2024",
                       mc="150X_mcRun3_2024_realistic_v2", data="150X_dataRun3_v2")}
-ALLOW_FULL_2024 = False   # True after Antonis has approved the storage for the full 2024 samples
-TEST_EVENTS = 100000      # largest -events without that approval
+ALLOW_FULL_2024 = True   # True after Antonis has approved the storage for the full 2024 samples
+JOINED_IN = {"2024": "cern"}   # -join writes to /eos/user: the CMS area, where CRAB writes, has too little space for the Nano of Run 2 and 2024
+TEST_EVENTS = 100000      # largest -events while ALLOW_FULL_2024 is False
 GRID_CHECKED = True       # CRAB against the batch script, 29 Dec 2026: 4380 events, 510 kept, all variables the same, scores within 6e-5
 NOT_PREPARED = ["2022", "2022EE", "2023", "2023BPix", "2025"]
 SCORES = "GloParT v3: all 374 scores"

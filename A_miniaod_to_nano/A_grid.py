@@ -255,15 +255,15 @@ config.Site.blacklist = %(avoid)r
 
 def plan(sample, args):
     """What one CRAB task will do."""
-    whole = sum(f["events"] for f in sample["files"])
-    events = min(args.events or whole, whole)
+    whole = sample["das_events"]
+    events = min(args.events or whole, sum(f["events"] for f in sample["files"]))
     seconds = FULL if args.skim == "none" else (READ_DATA if sample["is_data"] else READ) + KEPT * core.kept_fraction(sample["name"])
     per_job = args.events_per_job or min(MAX_EVENTS, int(JOB_HOURS * 3600 / seconds))
     if args.events and not args.events_per_job:
         per_job = min(per_job, max(1000, events // TEST_JOBS))
     per_job = max(per_job, -(-events // MAX_JOBS))
     task = {"sample": sample["name"], "events": events, "lfn": "", "output": sample["name"]}
-    return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole,
+    return {"name": sample["name"], "primary": sample["primary"], "campaign": sample["campaign"], "dataset": sample["dataset"], "events": events, "whole": whole, "part": sample["part"] < 1 and not args.events,
             "per_job": per_job, "jobs": -(-events // per_job), "hours": (events * seconds + -(-events // per_job) * START_UP) / 3600,
             "minutes": int(min(1250, max(LONG, 4 * per_job * seconds / 60))), "gb": core.nano_gb([task], args)}
 
@@ -671,6 +671,17 @@ def count_files(p, info, workdir, args, option=""):
     return [int(x) for x in found.groups()] if found else (0, 0, 0)
 
 
+def write_closed(p, year, files, total):
+    """The line of A1_closed_<year>.txt: events that were used and events in DAS. -join and step 02 expect the first number."""
+    path, others = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % year), []
+    if os.path.exists(path):   # one line per sample
+        with open(path) as f:
+            others = [x for x in f if x.split()[:1] != [p["name"]]]
+    with open(path, "w") as f:
+        f.writelines(others)
+        f.write("%s %d %d %d %d %s\n" % (p["name"], p["complete"], p["whole"], files, total, time.strftime("%Y-%m-%d_%H:%M")))
+
+
 def close_sample(p, info, workdir, args, jobs):
     """-close: end an MC sample with the files that it has. The jobs that are left are stopped first; once none can write any
     more (at this or a later -status), the sample is marked with its real number of events, in grid.json and in
@@ -681,8 +692,8 @@ def close_sample(p, info, workdir, args, jobs):
     book = rescue_book(workdir, p)
     if not book.get("close"):
         files, bad, read = count_files(p, info, workdir, args)
-        if p["events"] < p["whole"] or info.get("lumi_mask") or read < (1 - CLOSE_LOSS) * p["whole"]:
-            return "NOT closed: %d of %d events, at least %.0f%% are needed" % (read, p["whole"], 100 * (1 - CLOSE_LOSS))
+        if p["events"] < p["whole"] and not p.get("part") or info.get("lumi_mask") or read < (1 - CLOSE_LOSS) * p["events"]:
+            return "NOT closed: %d of %d events, at least %.0f%% are needed" % (read, p["events"], 100 * (1 - CLOSE_LOSS))
         book["close"] = True
         folder = os.path.join(workdir, "rescue_" + p["name"])
         os.makedirs(folder, exist_ok=True)
@@ -702,14 +713,8 @@ def close_sample(p, info, workdir, args, jobs):
     if bad or not read:
         return "NOT closed yet: %d damaged files in %s" % (bad, on_disk(p, info))
     p["complete"], p["closed"] = read, [files, total]
-    path, others = os.path.join(os.path.dirname(os.path.abspath(__file__)), "A1_closed_%s.txt" % info["year"]), []
-    if os.path.exists(path):   # one line per sample
-        with open(path) as f:
-            others = [x for x in f if x.split()[:1] != [p["name"]]]
-    with open(path, "w") as f:
-        f.writelines(others)
-        f.write("%s %d %d %d %d %s\n" % (p["name"], read, p["whole"], files, total, time.strftime("%Y-%m-%d_%H:%M")))
-    return "closed with %d of %d events (%.2f%% missing), %d of %d files" % (read, p["whole"], 100 - 100.0 * read / p["whole"], files, total)
+    write_closed(p, info["year"], files, total)
+    return "closed with %d of %d events (%.2f%% missing), %d of %d files" % (read, p["events"], max(0, 100 - 100.0 * read / p["events"]), files, total)
 
 
 class View:
@@ -779,6 +784,8 @@ def status_lines(runs, args):
                 # a test with -events ends at a lumi section; with a lumi mask the expected number is not known
                 if files == total and not bad and (read == p["whole"] or read and (p["events"] < p["whole"] or info.get("lumi_mask"))):
                     p["complete"] = read
+                    if p.get("part") and "/test/" not in p["output"]:
+                        write_closed(p, info["year"], files, total)
                 line += "   %s %d of %d events, %d of %d files%s" % ("complete," if p.get("complete") else "INCOMPLETE,", read, p["whole"],
                                                                      files, total, ", %d damaged" % bad if bad else "")
             lines.append(line)
