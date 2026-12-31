@@ -28,6 +28,7 @@ CALLS = 4               # crab status calls at the same time
 REFRESH = 300           # s; with -watch, CRAB is not asked more often
 # -status sends jobs that failed for good, or hang, to batch if there are at most so many in a sample
 MAX_BATCH = 50
+COPY_GB = 60            # these jobs first copy their MiniAOD files to the batch node, if they are not larger than this
 HANG = 4 * 3600         # s that the last jobs of a sample may wait or run; normal are 1 to 2 h
 LONG = 600              # minutes that a job may run at least; at Pisa and Wisconsin some need over 5 h (28 Dec 2026)
 AVOID = ["T3_UK_ScotGrid_GLA", "T2_BR_SPRACE"]   # could not open its input files, 28 Dec 2026; CMSSW crashes at the start (73 failed jobs of 2016APV), 29 Dec
@@ -157,6 +158,7 @@ print("COUNTED %d files, %d bad, %d events" % (len(files), bad, read))
 """
 
 # One CRAB job on batch, from the folder that crab preparelocal writes: same files, lumi sections, code and file name.
+# The MiniAOD files are copied to the node first: reading them over the network took 10 h and more, with the copy 2 h (30 Dec 2026).
 RESCUE = r"""#!/bin/bash
 # usage: rescue.sh <job> <archive on EOS> <file on EOS> <output of the job> <maximum minutes of one try>
 if [ "$IN_EL7" != "1" ]; then
@@ -166,10 +168,30 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/A1_XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
+get() {   # one MiniAOD file; right if size and checksum are those of DAS (sums.txt: adler32, size, name)
+    read -r SUM SIZE NAME < <(grep " $1\$" job/sums.txt); FILE=in/$(basename "$1")
+    [ -n "$SIZE" ] || return 1
+    for SERVER in $PLACES $PLACES; do
+        timeout 1800 xrdcp -s -f "root://$SERVER/$1" "$FILE" 2> /dev/null
+        [ "$(stat -c %s "$FILE" 2> /dev/null)" = "$SIZE" ] && [ $((16#$(xrdadler32 "$FILE" | cut -d' ' -f1))) = $((16#$SUM)) ] && return 0
+        sleep 30
+    done
+    echo "no good copy: $1"; return 1
+}
+export -f get
+export PLACES="cms-xrd-global.cern.ch xrootd-cms.infn.it"
+[ $(($1 % 2)) = 0 ] || PLACES="xrootd-cms.infn.it cms-xrd-global.cern.ch"
 for TRY in 1 2; do
     rm -rf job
     xrdcp -s -f "$2" job.tgz && tar xzf job.tgz || exit 1
     echo "try $TRY on $(hostname), $(date)"
+    LIST=job/job_input_file_list_$1.txt
+    if [ $TRY = 1 ] && [ -s job/sums.txt ]; then
+        mkdir in
+        grep -o '/store/[^"]*root' $LIST | xargs -P 3 -I{} bash -c 'get {}' && COPIED=1 || rm -rf in
+        echo "copies on this node: ${COPIED:-no, reading over the network}, $(date)"
+    fi
+    [ -n "$COPIED" ] && sed -i -E "s#\"[^\"]*/store/[^\"]*/([^/\"]+\.root)\"#\"file:$WORK/in/\1\"#g" $LIST
     (cd job && timeout $((60 * $5)) env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin X509_USER_PROXY="$X509_USER_PROXY" \
         bash -c "source /cvmfs/cms.cern.ch/cmsset_default.sh; bash run_job.sh $1") 2>&1 | tail -n 200
     CODE=$(cat job/jobReport.exitCode.txt 2> /dev/null)
@@ -195,8 +217,9 @@ use_x509userproxy = true
 x509userproxy = %(proxy)s
 MY.SendCredential = True
 request_memory = 3000
-+MaxRuntime = %(seconds)d
+%(disk)s+MaxRuntime = %(seconds)d
 max_retries = 1
+max_materialize = 15
 output = $(ClusterId).$(ProcId).out
 error = $(ClusterId).$(ProcId).err
 log = $(ClusterId).log
@@ -475,6 +498,21 @@ def crab_resubmit(p, jobs, avoid, workdir, args):
     return "Please use ' crab status '" in text   # printed only then
 
 
+def write_sums(p, needed, path):
+    """Checksum and size of the MiniAOD files of these jobs, for their copies on the batch node. Returns the line that asks for the
+    disk space; without the numbers of DAS, or for very large inputs, no file is written and the jobs read over the network."""
+    try:
+        sizes = {f["name"]: (f["adler32"], f["size"]) for r in core.das("file dataset=" + p["dataset"]) for f in r["file"] if f.get("adler32")}
+        most = max(sum(sizes[x][1] for x in files) for files in needed) / 1e9
+    except (Exception, SystemExit):
+        return ""
+    if most > COPY_GB:
+        return ""
+    with open(path, "w") as f:
+        f.writelines("%s %d %s\n" % (sizes[x] + (x,)) for x in sorted({x for files in needed for x in files}))
+    return "request_disk = %d\n" % (1e6 * (most + 8))   # kB
+
+
 def to_batch(p, jobs, info, workdir, args):
     """Send these CRAB jobs to batch. Returns the cluster, or None."""
     folder = os.path.join(workdir, "rescue_" + p["name"])
@@ -486,11 +524,14 @@ def to_batch(p, jobs, info, workdir, args):
         try:
             # CRAB's own list of files, with addresses that work at CERN; run_job.sh takes this one before that in the archive
             with tarfile.open(os.path.join(local, "input_files.tar.gz")) as t:
-                members = {os.path.basename(m.name): m for m in t.getmembers()}
+                members, needed = {os.path.basename(m.name): m for m in t.getmembers()}, []
                 for job in jobs:
                     name = "job_input_file_list_%s.txt" % job
+                    files = t.extractfile(members[name]).read().decode()
+                    needed.append(re.findall(r'/store/[^"]*\.root', files))
                     with open(os.path.join(local, name), "w") as f:
-                        f.write(t.extractfile(members[name]).read().decode().replace("/store/", GLOBAL + "/store/"))
+                        f.write(files.replace("/store/", GLOBAL + "/store/"))
+            disk = write_sums(p, needed, os.path.join(local, "sums.txt"))
         except (OSError, KeyError, tarfile.TarError) as error:
             with open(os.path.join(workdir, "submit.log"), "a") as f:
                 f.write("%s\ncrab preparelocal, %s: %r\n" % (text, p["name"], error))
@@ -514,7 +555,7 @@ def to_batch(p, jobs, info, workdir, args):
     os.chmod(os.path.join(folder, "rescue.sh"), 0o755)
     with open(os.path.join(folder, "rescue.sub"), "w") as f:
         f.write(RESCUE_SUB % {"folder": folder, "archive": core.on_eos(archive), "output": p["name"] + ".root", "proxy": args.proxy,
-                              "minutes": max(LONG, p["minutes"]), "seconds": 2 * 60 * max(LONG, p["minutes"]) + 3600, "queue": "\n".join(queue)})
+                              "disk": disk, "minutes": max(LONG, p["minutes"]), "seconds": 2 * 60 * max(LONG, p["minutes"]) + 3 * 3600, "queue": "\n".join(queue)})
     done = subprocess.run(["condor_submit", "rescue.sub"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     with open(os.path.join(workdir, "submit.log"), "a") as f:
         f.write(done.stdout)
