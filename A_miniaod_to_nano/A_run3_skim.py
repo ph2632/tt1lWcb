@@ -23,7 +23,7 @@ TRIGGERS = {"2024": {"Muon": ["HLT_IsoMu24"], "EGamma": ["HLT_Ele30_WPTight_Gsf"
 NO_TRIGGER = r"(TTtoLNuCB|TTto2L2Nu)[_-]"
 SCORES = 375                # FatJet_gpt3_0 to 373 and FatJet_gpt3_Xbc
 # Variables that are kept in addition to those of the list, if they exist
-EXTRA = r"""FatJet_gpt3_.* FatJet_globalParT3_.* FatJet_particleNet_.* FatJet_(tau4|n2b1|n3b1|lsf3|genJetAK8Idx|hadronFlavour)
+EXTRA = r"""FatJet_gpt3_.* FatJet_gpt3node_.* FatJet_globalParT3_.* FatJet_particleNet_.* FatJet_(tau4|n2b1|n3b1|lsf3|genJetAK8Idx|hadronFlavour)
  n?SubJet(_(area|eta|mass|phi|pt|rawFactor|hadronFlavour|btagDeepFlavB|btagUParTAK4B|UParTAK4RegPtRawCorr))? n?GenJetAK8(_.*)? n?SubGenJetAK8(_.*)?
  Jet_btag(PNet|UParTAK4|DeepFlav).* Jet_(PNet|UParTAK4)Reg.* Jet_(puIdDisc|partonFlavour|muonIdx[12]|nConstituents|svIdx[12]) GenJet_(mass|partonFlavour)
  PuppiMET_.* PFMET_.* RawPFMET_.* RawPuppiMET_.* GenMET_.* LHE_.* n?LHEPdfWeight n?LHEScaleWeight n?PSWeight n?LHEPart(_pdgId)?
