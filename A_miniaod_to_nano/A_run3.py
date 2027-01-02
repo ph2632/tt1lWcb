@@ -76,6 +76,8 @@ WtoLNu-2Jets 5;DYto2L-2Jets 5;DYto2L-4Jets 0.1;Wto2Q 0.03;Zto2Q 0.04;QCD-4Jets 0
 Muon0 0.25;Muon1 0.25;EGamma0 0.26;EGamma1 0.26""".strip().replace(";", "\n").splitlines())}
 SKIMMED = 4.4                  # kB per event in the final file
 NHID, NRAW, BITS = 256, 374, 12                # hidden features, raw scores, bits of the mantissa that are kept
+NODES = True                   # also store the 256 hidden features, as FatJet_gpt3node_<i>, with BITS bits: inputs for an own tagger.
+                               # The raw scores follow from them with LAYER, but not the other way round
 
 DRIVER = """cmsDriver.py --scenario pp --era %s --customise Configuration/DataProcessing/Utils.addMonitoring --step NANO \\
   --conditions %s --datatier %s --eventcontent %s --%s -n -1 --no_exec \\
@@ -237,6 +239,10 @@ def finish(infile, outfile, slim, layer):
     events.SetBranchStatus("FatJet_gpt3hid_*", 0)
     fout = ROOT.TFile.Open(outfile, "RECREATE", "", fin.GetCompressionSettings())
     new = events.CloneTree(0)
+    nodes = round_mantissa(hidden, BITS) if NODES else hidden[:, :0]
+    node_buffers = [array.array("f", [0.] * max(1, int(counts.max()))) for _ in range(nodes.shape[1])]
+    for i, b in enumerate(node_buffers):
+        new.Branch("FatJet_gpt3node_%d" % i, b, "FatJet_gpt3node_%d[nFatJet]/F" % i).SetTitle("GloParT-3 hidden feature %d (input of the last layers)" % i)
     buffers = [array.array("f", [0.] * max(1, int(counts.max()))) for _ in range(NRAW + 1)]
     for i, b in enumerate(buffers):
         name = "FatJet_gpt3_%d" % i if i < NRAW else "FatJet_gpt3_Xbc"
@@ -246,9 +252,12 @@ def finish(infile, outfile, slim, layer):
     for p in missing:
         new.Branch(p, zero, p + "/O").SetTitle("not in the menu of this file")
     views = [np.frombuffer(b, dtype=np.float32) for b in buffers]
+    node_views = [np.frombuffer(b, dtype=np.float32) for b in node_buffers]
     for e in range(n):
         events.GetEntry(e)
         i, j = first[e], first[e + 1]
+        for k, view in enumerate(node_views):
+            view[:j - i] = nodes[i:j, k]
         for k in range(NRAW):
             views[k][:j - i] = raw[i:j, k]
         views[NRAW][:j - i] = xbc[i:j]
