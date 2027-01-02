@@ -1,9 +1,8 @@
 """Everything of step 01 that is special for Run 3 (periods after 2018): MiniAODv6 -> NanoAODv15. Used by A_core.py.
 
-The Nano is the central NanoAODv15 of CMSSW_15_0_2. GloParT v3 is in MiniAODv6 already, so nothing slow runs again: its 256
-hidden features are stored as FatJet_gpt3node_<i>. Step 02 makes the 374 raw scores from them, with raw_scores() and the last layers of
-the official model (LAYER, next to this file). FatJet_gpt3_Xbc = score 4 + score 5. AK8 jets without a result (pT < 150 GeV before the
-corrections) have 0 in all features and -1 in Xbc.
+The Nano is the central NanoAODv15 of CMSSW_15_0_2. GloParT v3 is in MiniAODv6 already, so nothing slow runs again: the 374 raw
+scores FatJet_gpt3_<i> come from its 256 stored hidden features and the last layer of the official model (LAYER, next to this file).
+FatJet_gpt3_Xbc = score 4 + score 5. AK8 jets without a result (pT < 150 GeV before the corrections) get -1.
 
 The worker runs this file in the CMSSW environment, in the place of A_variables.py of Run 2 (python 3):
     python3 A_run3.py <nano.root> <output.root> <year> <mc or data> <slim or all> <LAYER>
@@ -26,7 +25,7 @@ JOINED_IN = {"2024": "cern"}   # -join writes to /eos/user: the CMS area, where 
 TEST_EVENTS = 100000      # largest -events while ALLOW_FULL_2024 is False
 GRID_CHECKED = True       # CRAB against the batch script, 29 Dec 2026: 4380 events, 510 kept, all variables the same, scores within 6e-5
 NOT_PREPARED = ["2022", "2022EE", "2023", "2023BPix", "2025"]
-SCORES = "GloParT v3: its 256 nodes, which give all 374 scores"
+SCORES = "GloParT v3: all 374 scores"
 # as NANO in A_core.py, from 1000 to 5000 events of the 2024 signal on 28 Dec 2026: kB per event, kB per file, number of variables
 NANO = {("slim", "all"): (4.4, 2300, 1138), ("all", "all"): (4.2, 2300, 2382)}
 
@@ -75,10 +74,12 @@ TbarBQtoLNu 1.1;TBbarQtoLNu 1.1;TbarBQto2Q 0.02;TBbarQto2Q 0.02;TbarWplustoLNu2Q
 TWminusto2L2Nu 8.3;TbarWplusto4Q 0.04;TWminusto4Q 0.04;TTLNu 25.4;TTW-WtoQQ 12.6;TTLL 38;TTNuNu 10;TTZ-ZtoQQ 12.1;TTH 16.4
 WtoLNu-2Jets 5;DYto2L-2Jets 5;DYto2L-4Jets 0.1;Wto2Q 0.03;Zto2Q 0.04;QCD-4Jets 0.04;WWtoLNu2Q 3.0;WZto2L2Q 4.7
 Muon0 0.25;Muon1 0.25;EGamma0 0.26;EGamma1 0.26""".strip().replace(";", "\n").splitlines())}
-SKIMMED = 3.8                  # kB per event in the final file, with the nodes and without the raw scores (4.4 with the scores instead)
+SKIMMED = 4.4                  # kB per event in the final file
 NHID, NRAW, BITS = 256, 374, 12                # hidden features, raw scores, bits of the mantissa that are kept
-STORE_SCORES = False           # True: also store the raw scores. They follow from the stored features, with raw_scores() and LAYER, to
-                               # better than 7e-5 (12 bits, two files of the signal, 2 Jan 2027), so they only cost space: 1.7 against 1.2 kB per event
+# What the Nano holds. Antonis, 2 Jan 2027: the 374 scores, as the 316 of v2 in Run 2. The scores follow from the nodes (the 256 hidden
+# features, FatJet_gpt3node_<i>, 1.2 instead of 1.7 kB per event) to better than 1e-4, with raw_scores() and LAYER, but not the other way
+# round. Step 02 reads only the scores. Never change this in the middle of a production.
+STORE_SCORES, STORE_NODES = True, False
 
 DRIVER = """cmsDriver.py --scenario pp --era %s --customise Configuration/DataProcessing/Utils.addMonitoring --step NANO \\
   --conditions %s --datatier %s --eventcontent %s --%s -n -1 --no_exec \\
@@ -147,7 +148,7 @@ def driver(year, is_data, cfg):
 def check(args):
     """Stop, before anything is written, if something that Run 3 needs is missing or not ready."""
     if args.part_scores != "all":
-        sys.exit("\n-part_scores selected is only for Run 2: Run 3 always stores the 256 nodes of GloParT v3")
+        sys.exit("\n-part_scores selected is only for Run 2: Run 3 always stores the 374 scores of GloParT v3")
     if args.store == "ihep":
         sys.exit("\n-store ihep is not tested for Run 3")
     if not os.path.exists(LAYER):
@@ -188,7 +189,7 @@ def raw_scores(hidden, layer):
 
 
 def finish(infile, outfile, slim, layer):
-    """Copy a Nano file with the hidden features in 12 bits, X->bc and, with STORE_SCORES, the raw scores; with slim, without DROP and the HLT paths that are
+    """Copy a Nano file with the raw scores (STORE_SCORES) or the hidden features (STORE_NODES) and, with slim, without DROP and the HLT paths that are
     not in KEEP_HLT. A path that is not in the menu of this file is written as 0, so that all files of a sample have the same branches."""
     import array
     import shutil
@@ -223,7 +224,7 @@ def finish(infile, outfile, slim, layer):
     if (empty != central).any() or (empty & (pt > 150.5)).any():
         sys.exit("GloParT v3: the hidden features do not fit to the central scores in %s" % infile)
     nodes = round_mantissa(hidden, BITS)   # what is stored; the scores must follow from it
-    if len(nodes) and np.abs(raw_scores(nodes, np.load(layer)) - raw).max() > 1e-3:
+    if STORE_NODES and len(nodes) and np.abs(raw_scores(nodes, np.load(layer)) - raw).max() > 1e-3:
         sys.exit("GloParT v3: the scores do not follow from the stored hidden features in %s" % infile)
     xbc = np.where(empty, -1, round_mantissa(raw[:, 4] + raw[:, 5], BITS)).astype(np.float32)
     raw = round_mantissa(raw, BITS)
@@ -243,7 +244,7 @@ def finish(infile, outfile, slim, layer):
     events.SetBranchStatus("FatJet_gpt3hid_*", 0)
     fout = ROOT.TFile.Open(outfile, "RECREATE", "", fin.GetCompressionSettings())
     new = events.CloneTree(0)
-    node_buffers = [array.array("f", [0.] * max(1, int(counts.max()))) for _ in range(nodes.shape[1])]
+    node_buffers = [array.array("f", [0.] * max(1, int(counts.max()))) for _ in range(NHID if STORE_NODES else 0)]
     for i, b in enumerate(node_buffers):
         new.Branch("FatJet_gpt3node_%d" % i, b, "FatJet_gpt3node_%d[nFatJet]/F" % i).SetTitle("GloParT-3 hidden feature %d (input of the last layers)" % i)
     stored = ([(i, raw[:, i]) for i in range(NRAW)] if STORE_SCORES else []) + [(NRAW, xbc)]
@@ -251,7 +252,7 @@ def finish(infile, outfile, slim, layer):
     for (i, _), b in zip(stored, buffers):
         name = "FatJet_gpt3_%d" % i if i < NRAW else "FatJet_gpt3_Xbc"
         new.Branch(name, b, "%s[nFatJet]/F" % name).SetTitle(
-            "GloParT-3 raw score %d (from the hidden features)" % i if i < NRAW else "GloParT-3 X->bc = raw score 4 + 5")
+            "GloParT-3 raw score %d (from the hidden features)" % i if i < NRAW else "GloParT-3 X->bc = raw 4 + 5")
     zero = array.array("B", [0])
     for p in missing:
         new.Branch(p, zero, p + "/O").SetTitle("not in the menu of this file")

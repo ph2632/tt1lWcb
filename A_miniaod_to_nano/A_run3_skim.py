@@ -3,7 +3,7 @@
     python3 A_run3_skim.py merged.root skim.root B1_branches_2024.txt <dataset name> 2024
 
 Differences: the names of NanoAODv15, its electron IDs, the jet ID from the energy fractions (NanoAODv15 stores none), PUPPI jets.
-The features of GloParT v3 have fewer bits already (A_run3.py), and the Runs tree has the parton-shower sums already.
+The scores of GloParT v3 have fewer bits already (A_run3.py), and the Runs tree has the parton-shower sums already.
 Any problem raises RuntimeError; then do not use the output.
 """
 import os
@@ -21,7 +21,7 @@ JETS = "Sum$(Jet_pt>15 && abs(Jet_eta)<2.4 && %s) >= 3 && Sum$(FatJet_pt>170 && 
 # The 1-lepton triggers; in data only the one of the dataset. The samples of NO_TRIGGER keep all events, as in 2017
 TRIGGERS = {"2024": {"Muon": ["HLT_IsoMu24"], "EGamma": ["HLT_Ele30_WPTight_Gsf"]}}
 NO_TRIGGER = r"(TTtoLNuCB|TTto2L2Nu)[_-]"
-NODES = 256                 # FatJet_gpt3node_0 to 255, from which step 02 computes the 374 raw scores
+SCORES, NODES = 375, 256    # FatJet_gpt3_0 to 373 and FatJet_gpt3_Xbc; FatJet_gpt3node_0 to 255 if A_run3.py stores them
 # Variables that are kept in addition to those of the list, if they exist
 EXTRA = r"""FatJet_gpt3_.* FatJet_gpt3node_.* FatJet_globalParT3_.* FatJet_particleNet_.* FatJet_(tau4|n2b1|n3b1|lsf3|genJetAK8Idx|hadronFlavour)
  n?SubJet(_(area|eta|mass|phi|pt|rawFactor|hadronFlavour|btagDeepFlavB|btagUParTAK4B|UParTAK4RegPtRawCorr))? n?GenJetAK8(_.*)? n?SubGenJetAK8(_.*)?
@@ -55,9 +55,9 @@ def skim(input, output, settings):
             raise RuntimeError("the trigger cut in data needs the dataset Muon0, Muon1, EGamma0 or EGamma1, not " + dataset)
         paths = triggers[stream]
     keep = [b for b in names if b in needed or re.match("(%s)$" % "|".join(EXTRA), b)]
-    found = sum(b.startswith("FatJet_gpt3node_") for b in keep)
-    if found != NODES or "FatJet_gpt3_Xbc" not in keep:
-        raise RuntimeError("%d GloParT v3 nodes in the file, not %d, or no X->bc" % (found, NODES))
+    found, nodes = [sum(b.startswith(x) for b in keep) for x in ("FatJet_gpt3_", "FatJet_gpt3node_")]
+    if (found, nodes) not in ((SCORES, 0), (SCORES, NODES), (1, NODES)):
+        raise RuntimeError("%d GloParT v3 scores in the file, not %d, and %d nodes" % (found, SCORES, nodes))
     if mc:
         missing, lhe = needed - set(names), {b for b in needed if re.match("n?LHE", b)}
         missing -= lhe if lhe <= missing else set()                  # WW, WZ and ZZ have no LHE information
